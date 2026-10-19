@@ -16,19 +16,28 @@ class LLMService:
         self.model = model
 
     def _build_prompt(self, raw_transaction: str) -> str:
+        prompt = f"""
+        You are a strict financial data parsing assistant.
+        Your task is to analyze the following raw bank transaction string and extract structured information.
+
+        RAW TRANSACTION: "{raw_transaction}"
+
+        RULES:
+        1. Output MUST be strictly valid JSON. Do not include any markdown formatting (no ```json), no explanations, and no extra text.
+        2. 'clean_merchant': Extract only the core merchant name (e.g., "Uber", "Carrefour", "Netflix"). Remove dates, transaction IDs, or locations.
+        3. 'amount': Extract the numeric value ONLY. Convert commas to dots, and remove any currency symbols (€, $, etc.). It must be a float (e.g., 24.50).
+        4. 'category': Choose EXACTLY ONE from this list: ["Dining", "Groceries", "Transport", "Utilities", "Entertainment", "Other"].
+        5. 'is_recurring': Infer if this is likely a subscription or regular payment (e.g., Netflix, Spotify, Loyers) -> true or false.
+
+        EXPECTED JSON STRUCTURE:
+        {{
+            "clean_merchant": "string",
+            "amount": float,
+            "category": "string",
+            "is_recurring": boolean
+        }}
         """
-        TODO (LOGIC PART 1):
-        Build a concise prompt that instructs the LLM to parse raw bank text
-        and output ONLY a valid JSON object matching this structure:
-        {
-            "clean_merchant": "Merchant Name",
-            "amount": 55.00,
-            "category": "Dining" | "Groceries" | "Transport" | "Utilities" | "Other",
-            "is_recurring": true | false
-        }
-        """
-        prompt = "" # <-- Fill this in
-        return prompt
+        return prompt.strip()
 
     async def classify_transaction(self, raw_transaction: str) -> TransactionClassifiedResponse:
         prompt = self._build_prompt(raw_transaction)
