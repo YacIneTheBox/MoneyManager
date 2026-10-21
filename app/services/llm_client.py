@@ -8,7 +8,7 @@ load_dotenv()
 
 # Point to your laptop's IP or localhost
 OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://localhost:11434")
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "gemma2:2b")
 
 class LLMService:
     def __init__(self, base_url: str = OLLAMA_HOST, model: str = OLLAMA_MODEL):
@@ -49,7 +49,7 @@ class LLMService:
             "format": "json"  # Forces Ollama to constrain decoding to valid JSON
         }
 
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        async with httpx.AsyncClient(timeout=60.0) as client:
             response = await client.post(f"{self.base_url}/api/generate", json=payload)
             response.raise_for_status()
 
