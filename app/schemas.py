@@ -28,3 +28,13 @@ class TransactionClassifiedResponse(BaseModel):
     amount: Optional[float] = None
     category: str
     is_recurring: bool
+
+class UpcomingEvent(BaseModel):
+    title: str
+    date: date
+    estimated_cost: float = 0.0
+
+class CalendarBudgetSyncResponse(BaseModel):
+    events_found: List[UpcomingEvent]
+    total_event_reserves: float
+    recalculated_budget: BudgetCalculationResponse

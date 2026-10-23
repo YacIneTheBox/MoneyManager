@@ -28,8 +28,3 @@ async def classify_transaction(payload: TransactionClassifyRequest):
 @app.get("/health")
 def health_check():
     return {"status": "ok"}
-
-
-{
-  "raw_text": "CB 20/10/2026 Alimentation 5.6E"
-}
