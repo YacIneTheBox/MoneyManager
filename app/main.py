@@ -1,15 +1,31 @@
 from fastapi import FastAPI, HTTPException
+from datetime import date
+
+# 1. Import all necessary schemas
 from app.schemas import (
     BudgetCalculationRequest,
     BudgetCalculationResponse,
     TransactionClassifyRequest,
-    TransactionClassifiedResponse
+    TransactionClassifiedResponse,
+    CalendarBudgetSyncResponse
 )
+
+# 2. Import the logic engines
 from app.services.calculator import BudgetEngine
 from app.services.llm_client import LLMService
+from app.services.calendar_service import CalendarService
 
+# 3. Initialize the app BEFORE any routes or decorators
 app = FastAPI(title="Local Dynamic Budgeting Engine", version="0.1.0")
+
+# 4. Initialize the services
 llm_service = LLMService()
+calendar_service = CalendarService() # Make sure you dropped "my_calendar.ics" in your root folder
+
+# 5. Define your routes (using the decorators)
+@app.get("/health")
+def health_check():
+    return {"status": "ok"}
 
 @app.post("/budget/calculate", response_model=BudgetCalculationResponse)
 def calculate_budget(payload: BudgetCalculationRequest):
@@ -25,6 +41,28 @@ async def classify_transaction(payload: TransactionClassifyRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"LLM Processing error: {str(e)}")
 
-@app.get("/health")
-def health_check():
-    return {"status": "ok"}
+@app.post("/budget/sync-calendar", response_model=CalendarBudgetSyncResponse)
+async def sync_calendar_budget(base_payload: BudgetCalculationRequest):
+    try:
+        # 1. Extract events for this month, starting from the payload's current day
+        ref_date = date(date.today().year, date.today().month, base_payload.current_day)
+        upcoming_events = calendar_service.extract_month_events(ref_date)
+
+        # 2. Ask the LLM to estimate costs for each event
+        total_reserves = 0.0
+        for event in upcoming_events:
+            cost = await llm_service.estimate_event_cost(event.title)
+            event.estimated_cost = cost
+            total_reserves += cost
+
+        # 3. Inject the total LLM predictions into the budget calculator
+        base_payload.upcoming_event_reserves = total_reserves
+        new_budget = BudgetEngine.calculate_daily_limit(base_payload)
+
+        return CalendarBudgetSyncResponse(
+            events_found=upcoming_events,
+            total_event_reserves=total_reserves,
+            recalculated_budget=new_budget
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Calendar Sync error: {str(e)}")

@@ -11,7 +11,7 @@ OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://localhost:11434")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "gemma2:2b")
 
 class LLMService:
-    def __init__(self, base_url: str = OLLAMA_HOST, model: str = OLLAMA_MODEL):
+    def __init__(self, base_url: str = OLLAMA_HOST, model: str = "gemma2:2b"):
         self.base_url = base_url
         self.model = model
 
@@ -58,3 +58,34 @@ class LLMService:
             parsed_data = json.loads(raw_json_str)
 
             return TransactionClassifiedResponse(**parsed_data)
+
+    async def estimate_event_cost(self, event_title: str) -> float:
+        prompt = f"""
+                    Evaluate the following calendar event and estimate its cost in EUR.
+
+                    EVENT TITLE: "{event_title}"
+
+                    RULES:
+                    1. Output MUST be strictly valid JSON.
+                    2. If the event is free or routine (Study, Gym, Work, Zoom call), estimated_cost is 0.0 and has_cost is false.
+                    3. If it is a social outing (Dinner, Drinks, Concert, Cinema), make a reasonable estimate (e.g., 20.0 to 60.0) and set has_cost to true.
+
+                    EXPECTED JSON STRUCTURE:
+                    {{
+                        "estimated_cost": float,
+                        "has_cost": boolean
+                    }}
+                """
+
+        payload = {
+            "model": self.model,
+            "prompt": prompt,
+            "stream": False,
+            "format": "json"
+        }
+
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            response = await client.post(f"{self.base_url}/api/generate", json=payload)
+            response.raise_for_status()
+            data = json.loads(response.json().get("response", "{}"))
+            return float(data.get("estimated_cost", 0.0))
