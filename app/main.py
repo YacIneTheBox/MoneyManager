@@ -1,4 +1,5 @@
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Depends
+from sqlalchemy.orm import Session
 from datetime import date
 
 # 1. Import all necessary schemas
@@ -14,6 +15,13 @@ from app.schemas import (
 from app.services.calculator import BudgetEngine
 from app.services.llm_client import LLMService
 from app.services.calendar_service import CalendarService
+
+# NEW IMPORTS FOR DATABASE
+from app.database import engine, get_db
+from app import models
+
+# YOU MISSED THIS LINE! This is what physically creates budget.db on your hard drive
+models.Base.metadata.create_all(bind=engine)
 
 # 3. Initialize the app BEFORE any routes or decorators
 app = FastAPI(title="Local Dynamic Budgeting Engine", version="0.1.0")
@@ -35,11 +43,31 @@ def calculate_budget(payload: BudgetCalculationRequest):
         raise HTTPException(status_code=400, detail=str(e))
 
 @app.post("/transactions/classify", response_model=TransactionClassifiedResponse)
-async def classify_transaction(payload: TransactionClassifyRequest):
+async def classify_transaction(
+    payload: TransactionClassifyRequest,
+    db: Session = Depends(get_db) # INJECT THE DATABASE SESSION
+):
     try:
-        return await llm_service.classify_transaction(payload.raw_text)
+        # 1. Ask Gemma to categorize the raw text
+        ai_result = await llm_service.classify_transaction(payload.raw_text)
+
+        # 2. Create a new database row based on your models.py
+        new_db_transaction = models.Transaction(
+            raw_text=payload.raw_text,
+            clean_merchant=ai_result.clean_merchant,
+            amount=ai_result.amount,
+            category=ai_result.category,
+            is_recurring=ai_result.is_recurring
+        )
+
+        # 3. Save it to SQLite
+        db.add(new_db_transaction)
+        db.commit()
+
+        return ai_result
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"LLM Processing error: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"LLM or DB error: {str(e)}")
+
 
 @app.post("/budget/sync-calendar", response_model=CalendarBudgetSyncResponse)
 async def sync_calendar_budget(base_payload: BudgetCalculationRequest):
