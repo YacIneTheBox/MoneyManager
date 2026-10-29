@@ -1,6 +1,7 @@
 from fastapi import FastAPI, HTTPException, Depends
 from sqlalchemy.orm import Session
 from datetime import date
+from fastapi.middleware.cors import CORSMiddleware
 
 # 1. Import all necessary schemas
 from app.schemas import (
@@ -26,6 +27,14 @@ models.Base.metadata.create_all(bind=engine)
 # 3. Initialize the app BEFORE any routes or decorators
 app = FastAPI(title="Local Dynamic Budgeting Engine", version="0.1.0")
 
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"], # In production, restrict this to your frontend's exact URL
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
 # 4. Initialize the services
 llm_service = LLMService()
 calendar_service = CalendarService() # Make sure you dropped "my_calendar.ics" in your root folder
@@ -36,8 +45,11 @@ def health_check():
     return {"status": "ok"}
 
 @app.post("/budget/calculate", response_model=BudgetCalculationResponse)
-def calculate_budget(payload: BudgetCalculationRequest):
+def calculate_budget(payload: BudgetCalculationRequest, db: Session = Depends(get_db)):
     try:
+        today = date.today()
+        # Calcul automatique à la volée depuis la base
+        payload.already_spent_liquid = BudgetEngine.get_monthly_spent_liquid(db, today)
         return BudgetEngine.calculate_daily_limit(payload)
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -70,20 +82,24 @@ async def classify_transaction(
 
 
 @app.post("/budget/sync-calendar", response_model=CalendarBudgetSyncResponse)
-async def sync_calendar_budget(base_payload: BudgetCalculationRequest):
+async def sync_calendar_budget(base_payload: BudgetCalculationRequest, db: Session = Depends(get_db)):
     try:
-        # 1. Extract events for this month, starting from the payload's current day
-        ref_date = date(date.today().year, date.today().month, base_payload.current_day)
+        today = date.today()
+        ref_date = date(today.year, today.month, base_payload.current_day)
+
+        # 1. Calcul automatique des dépenses passées depuis SQLite
+        base_payload.already_spent_liquid = BudgetEngine.get_monthly_spent_liquid(db, today)
+
+        # 2. Événements futurs via calendrier
         upcoming_events = calendar_service.extract_month_events(ref_date)
 
-        # 2. Ask the LLM to estimate costs for each event
+        # 3. Estimation LLM des coûts futurs
         total_reserves = 0.0
         for event in upcoming_events:
             cost = await llm_service.estimate_event_cost(event.title)
             event.estimated_cost = cost
             total_reserves += cost
 
-        # 3. Inject the total LLM predictions into the budget calculator
         base_payload.upcoming_event_reserves = total_reserves
         new_budget = BudgetEngine.calculate_daily_limit(base_payload)
 

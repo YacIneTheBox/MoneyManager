@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dynamic Budget Engine</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-gray-900 text-gray-100 p-8 font-sans selection:bg-blue-500">
+
+    <div class="max-w-4xl mx-auto space-y-8">
+        <!-- Header -->
+        <div>
+            <h1 class="text-3xl font-bold text-blue-400">AI Cashflow Routing</h1>
+            <p class="text-gray-400">Local LLM & Calendar-Aware Budgeting</p>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-8">
+
+            <!-- Baseline Parameters Form -->
+            <div class="bg-gray-800 p-6 rounded-lg shadow-lg border border-gray-700">
+                <h2 class="text-xl font-semibold mb-4">Month Baseline</h2>
+                <div class="space-y-4">
+                    <div>
+                        <label class="block text-sm text-gray-400">Monthly Income (€)</label>
+                        <input type="number" id="income" value="2000" class="w-full bg-gray-700 rounded p-2 mt-1 text-white border border-gray-600 focus:border-blue-500 outline-none">
+                    </div>
+                    <div>
+                        <label class="block text-sm text-gray-400">Savings Target (%)</label>
+                        <input type="number" id="savings" value="20" class="w-full bg-gray-700 rounded p-2 mt-1 text-white border border-gray-600 focus:border-blue-500 outline-none">
+                    </div>
+                    <div>
+                        <label class="block text-sm text-gray-400">Fixed Bills (€)</label>
+                        <input type="number" id="fixed" value="800" class="w-full bg-gray-700 rounded p-2 mt-1 text-white border border-gray-600 focus:border-blue-500 outline-none">
+                    </div>
+                    <div>
+                        <label class="block text-sm text-gray-400">Current Day of Month</label>
+                        <input type="number" id="day" value="1" class="w-full bg-gray-700 rounded p-2 mt-1 text-white border border-gray-600 focus:border-blue-500 outline-none">
+                    </div>
+                    <button onclick="syncBudget()" class="w-full bg-blue-600 hover:bg-blue-500 text-white font-bold py-2 px-4 rounded transition">
+                        Calculate & Sync Calendar
+                    </button>
+                </div>
+            </div>
+
+            <!-- Output Dashboard -->
+            <div class="bg-gray-800 p-6 rounded-lg shadow-lg border border-gray-700 flex flex-col justify-center">
+                <h2 class="text-xl font-semibold mb-4 text-green-400">Live Limits</h2>
+                <div class="space-y-6">
+                    <div>
+                        <p class="text-sm text-gray-400">Daily Liquid Limit</p>
+                        <p id="daily-limit" class="text-5xl font-bold">€0.00</p>
+                    </div>
+                    <div class="grid grid-cols-2 gap-4">
+                        <div class="bg-gray-700 p-3 rounded">
+                            <p class="text-xs text-gray-400">Remaining Pool</p>
+                            <p id="rem-pool" class="text-lg font-mono">€0.00</p>
+                        </div>
+                        <div class="bg-gray-700 p-3 rounded">
+                            <p class="text-xs text-gray-400">Calendar Reserves</p>
+                            <p id="cal-reserves" class="text-lg font-mono">€0.00</p>
+                        </div>
+                        <div class="bg-gray-700 p-3 rounded">
+                            <p class="text-xs text-gray-400">Already Spent (DB)</p>
+                            <p id="db-spent" class="text-lg font-mono text-red-400">€0.00</p>
+                        </div>
+                        <div class="bg-gray-700 p-3 rounded">
+                            <p class="text-xs text-gray-400">Locked Savings</p>
+                            <p id="locked-sav" class="text-lg font-mono text-blue-400">€0.00</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Transaction Input -->
+        <div class="bg-gray-800 p-6 rounded-lg shadow-lg border border-gray-700">
+            <h2 class="text-xl font-semibold mb-2">Log New Transaction</h2>
+            <div class="flex gap-4">
+                <input type="text" id="tx-input" placeholder="e.g., CB 10/10 DECATHLON PARIS - 120.50 EUR" class="flex-1 bg-gray-700 rounded p-2 text-white border border-gray-600 focus:border-blue-500 outline-none">
+                <button onclick="logTransaction()" class="bg-green-600 hover:bg-green-500 text-white font-bold py-2 px-6 rounded transition">
+                    Classify via LLM
+                </button>
+            </div>
+            <p id="tx-status" class="text-sm text-gray-400 mt-2 h-5"></p>
+        </div>
+
+    </div>
+
+    <script>
+            const API_BASE = "http://localhost:8000";
+
+            // 1. AUTO-FILL CURRENT DAY ON PAGE LOAD
+            window.addEventListener('DOMContentLoaded', () => {
+                const today = new Date();
+                document.getElementById('day').value = today.getDate();
+            });
+
+            async function syncBudget() {
+                // 2. AUTO-CALCULATE DAYS IN CURRENT MONTH
+                const now = new Date();
+                // Passing 0 as the day returns the last day of the previous month.
+                // So we target the next month (now.getMonth() + 1) and ask for day 0.
+                const totalDaysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+
+                const payload = {
+                    monthly_income: parseFloat(document.getElementById('income').value),
+                    savings_target_percent: parseFloat(document.getElementById('savings').value),
+                    fixed_bills: parseFloat(document.getElementById('fixed').value),
+                    current_day: parseInt(document.getElementById('day').value), // Still reads the input, allowing manual override
+                    days_in_month: totalDaysInMonth, // Replaced the hardcoded 30
+                    already_spent_liquid: 0.0,
+                    upcoming_event_reserves: 0.0
+                };
+
+                try {
+                    const response = await fetch(`${API_BASE}/budget/sync-calendar`, {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify(payload)
+                    });
+
+                    const data = await response.json();
+                    const budget = data.recalculated_budget;
+
+                    // Update DOM elements
+                    document.getElementById('daily-limit').innerText = `€${budget.daily_liquid_limit.toFixed(2)}`;
+                    document.getElementById('rem-pool').innerText = `€${budget.remaining_liquid_pool.toFixed(2)}`;
+                    document.getElementById('locked-sav').innerText = `€${budget.total_savings_amount.toFixed(2)}`;
+
+                    // If you added database_spent_total to your schema earlier, uncomment the next line:
+                    // document.getElementById('db-spent').innerText = `€${budget.database_spent_total.toFixed(2)}`;
+
+                    document.getElementById('cal-reserves').innerText = `€${data.total_event_reserves.toFixed(2)}`;
+                } catch (error) {
+                    console.error("Error syncing budget:", error);
+                    alert("Failed to connect to backend. Is Uvicorn running?");
+                }
+            }
+
+            async function logTransaction() {
+                const inputEl = document.getElementById('tx-input');
+                const statusEl = document.getElementById('tx-status');
+                const rawText = inputEl.value.trim();
+
+                if (!rawText) return;
+
+                statusEl.innerText = "LLM is analyzing...";
+                statusEl.className = "text-sm text-yellow-400 mt-2 h-5";
+
+                try {
+                    const response = await fetch(`${API_BASE}/transactions/classify`, {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ raw_text: rawText })
+                    });
+
+                    const aiResult = await response.json();
+                    statusEl.innerText = `Saved! ${aiResult.clean_merchant} - €${aiResult.amount} (${aiResult.category})`;
+                    statusEl.className = "text-sm text-green-400 mt-2 h-5";
+                    inputEl.value = "";
+
+                    // Automatically recalculate budget after a new transaction is logged
+                    syncBudget();
+
+                } catch (error) {
+                    console.error("Error classifying transaction:", error);
+                    statusEl.innerText = "Error reaching LLM.";
+                    statusEl.className = "text-sm text-red-400 mt-2 h-5";
+                }
+            }
+        </script>
+</body>
+</html>

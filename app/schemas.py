@@ -17,6 +17,7 @@ class BudgetCalculationResponse(BaseModel):
     daily_liquid_limit: float
     total_savings_amount: float
     remaining_liquid_pool: float
+    database_spent_total: float = 0.0
 
 # 3. Input to classify a transaction
 class TransactionClassifyRequest(BaseModel):
