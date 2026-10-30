@@ -1,0 +1,112 @@
+================================================================================
+AUDIT COMPLET DU PROJET : MONEYMANAGER
+================================================================================
+
+--------------------------------------------------------------------------------
+1. PROBLÈMES MAJEURS (Bugs logiques, Sécurité & Robustesse)
+--------------------------------------------------------------------------------
+
+1.1. Mauvaise gestion du signe des montants et des dépenses (Risque de fausser tout le budget)
+- Fichiers : app/services/llm_client.py (ligne 28), app/services/calculator.py (lignes 9-24), app/schemas.py (ligne 29)
+- Problème :
+  * Le prompt LLM demande d'extraire un float pour une transaction (ex: "CB 06/10 BISTROT DES AMIS -55.00 EUR") sans préciser s'il doit être positif (valeur absolue) ou conserver le signe négatif.
+  * Si le LLM renvoie tantôt -55.0 et tantôt +20.0, la requête SQL `func.sum(Transaction.amount)` additionne des nombres positifs et négatifs, ce qui annule les dépenses entre elles avant d'appliquer `abs(float(total))` à la fin.
+  * De plus, dans `TransactionClassifiedResponse`, `amount` est `Optional[float] = None`. Si le LLM ne trouve pas de montant, `None` est inséré en base.
+
+1.2. La date réelle de la transaction est ignorée (Toutes les transactions sont datées d'aujourd'hui)
+- Fichiers : app/models.py (ligne 9), app/main.py (lignes 67-73)
+- Problème :
+  * Même si l'utilisateur saisit une date dans le libellé ("CB 06/10 ..." ou "25/10"), le LLM n'extrait pas la date et SQLAlchemy utilise `default=date.today`.
+  * Toutes les transactions en base ont donc la date du jour d'insertion. Si l'utilisateur saisit le 1er novembre une dépense du 30 octobre, elle sera comptabilisée dans le budget de novembre.
+
+1.3. Incohérence de dates et crash possible (ValueError) dans la synchronisation calendrier
+- Fichier : app/main.py (lignes 87-91)
+- Problème :
+  * Ligne 88 : `ref_date = date(today.year, today.month, base_payload.current_day)`. Si le mois courant compte moins de 31 jours (ex: février avec 28 jours) et que `current_day = 31` est envoyé, `date()` lève une `ValueError: day is out of range for month` et provoque une erreur HTTP 500.
+  * Ligne 91 : `get_monthly_spent_liquid(db, today)` utilise `today` alors que le calendrier utilise `ref_date`.
+
+1.4. Appels LLM séquentiels et non mis en cache à chaque recalcul du budget (Goulot d'étranglement)
+- Fichiers : app/main.py (lignes 98-101), app/services/llm_client.py (ligne 87), frontend/index.html (ligne 164)
+- Problème :
+  * Dans `sync_calendar_budget`, la boucle `for event in upcoming_events:` appelle `await llm_service.estimate_event_cost(event.title)` séquentiellement (pas de `asyncio.gather`) et recrée un client `httpx.AsyncClient` à chaque événement.
+  * Sans `temperature: 0` dans la requête Ollama et sans système de cache, deux clics sur "Calculate & Sync Calendar" peuvent produire deux estimations de coûts différentes pour les mêmes événements, en plus d'être lents.
+
+1.5. Injection de Prompt & Absence de validation stricte des sorties LLM
+- Fichiers : app/services/llm_client.py (lignes 18-40, 62-78), app/schemas.py (ligne 30)
+- Problème :
+  * `raw_transaction` et `event_title` sont injectés directement dans le prompt via des f-strings sans échappement.
+  * Dans `TransactionClassifiedResponse`, `category: str` n'est pas restreint par un `Literal["Dining", "Groceries", "Transport", "Utilities", "Entertainment", "Other"]` ou un `Enum`. Si le modèle invente une catégorie, elle est enregistrée telle quelle en base.
+
+
+--------------------------------------------------------------------------------
+2. PROBLÈMES MOYENS (Fonctionnalités incomplètes, Frontend & Architecture)
+--------------------------------------------------------------------------------
+
+2.1. Le compteur "Already Spent (DB)" du Dashboard reste bloqué à €0.00
+- Fichier : frontend/index.html (lignes 131-132)
+- Problème :
+  * La ligne mettant à jour `#db-spent` est commentée :
+    `// document.getElementById('db-spent').innerText = ...`
+  * Pourtant, le backend renvoie bien `database_spent_total` dans `BudgetCalculationResponse`. L'interface affiche donc toujours €0.00.
+
+2.2. Absence de vérification de `response.ok` dans le Frontend (Crash JS silencieux)
+- Fichier : frontend/index.html (lignes 117-125, 152-160)
+- Problème :
+  * `fetch()` ne lève pas d'exception sur une erreur HTTP 400, 422 ou 500.
+  * Dans `syncBudget()`, en cas d'erreur backend, `data.recalculated_budget` est `undefined`, ce qui provoque une `TypeError` et affiche à tort "Failed to connect to backend. Is Uvicorn running?".
+  * Dans `logTransaction()`, si le backend renvoie une erreur 500, le frontend affiche malgré tout : "Saved! undefined - €undefined (undefined)" en vert.
+
+2.3. Aucune visibilité ni gestion (CRUD) des transactions ou des paramètres
+- Fichiers : app/main.py, frontend/index.html
+- Problème :
+  * Aucune route `GET /transactions` ou `DELETE /transactions/{id}` pour lister, corriger ou supprimer une transaction mal classée par le LLM.
+  * La liste des événements détectés (`events_found`) n'est pas affichée dans le frontend.
+  * Les paramètres mensuels (Income, Savings, Fixed Bills) ne sont sauvegardés ni en base ni dans `localStorage`.
+
+2.4. Variable d'environnement `OLLAMA_MODEL` ignorée par défaut
+- Fichier : app/services/llm_client.py (lignes 11-16)
+- Problème :
+  * `OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "gemma2:2b")` est défini ligne 11, mais `__init__` utilise `model: str = "gemma2:2b"` par défaut au lieu de `model: str = OLLAMA_MODEL`.
+
+2.5. Chemins relatifs fragiles pour la base SQLite et le fichier .ics
+- Fichiers : app/database.py (ligne 5), app/services/calendar_service.py (ligne 8)
+- Problème :
+  * `"sqlite:///./budget.db"` et `"my_calendar.ics"` dépendent du dossier courant depuis lequel `uvicorn` est exécuté.
+
+
+--------------------------------------------------------------------------------
+3. PROBLÈMES MINEURS (Hygiène Git, Dépendances & Qualité de code)
+--------------------------------------------------------------------------------
+
+3.1. Fichiers parasites et base de données suivis dans Git
+- Fichier : .gitignore
+- Problème :
+  * `budget.db` est versionné dans Git (`.gitignore` contient `db.sqlite3` mais pas `*.db`).
+  * 4 fichiers `.ics` de test sont présents et versionnés : `my_calendar.ics`, `my_calendar1.ics`, `my_calendar2.ics`, et `app/services/my_calender.ics` (avec une faute de frappe dans le nom).
+
+3.2. Script `test_classifier.py` non exécutable avec `requirements.txt`
+- Fichiers : test_classifier.py, requirements.txt
+- Problème :
+  * `test_classifier.py` utilise `transformers` (et nécessite `torch`), qui ne sont pas listés dans `requirements.txt`.
+  * Absence de vrais tests unitaires (`pytest`) pour `BudgetEngine`, `CalendarService` et les endpoints FastAPI.
+
+3.3. Dépréciations Pydantic V2 / SQLAlchemy 2.0 & Nettoyage du code
+- Fichiers :
+  * `app/database.py` (ligne 2) : `declarative_base` de `sqlalchemy.orm` est remplacé en SQLAlchemy 2.0 par `class Base(DeclarativeBase): pass`.
+  * `app/schemas.py` (ligne 24) : `Field(..., example="...")` est déprécié dans Pydantic V2 au profit de `examples=[...]`.
+  * `app/services/calendar_service.py` : import inutilisé `from icalendar.cal import event` (ligne 4), gros bloc commentaire `TODO (CHALLENGE 1...)` laissé dans le code (lignes 25-37) et indentation à 20 espaces (lignes 41-62).
+  * `frontend/index.html` (ligne 7) : utilisation du CDN de développement Tailwind (`https://cdn.tailwindcss.com`).
+
+
+--------------------------------------------------------------------------------
+4. NOTE GLOBALE DU PROJET : 11.5 / 20
+--------------------------------------------------------------------------------
+
+- Architecture & Clarté      : 3.5 / 4 (Séparation propre des responsabilités, code lisible)
+- Idée & Fonctionnalités     : 3.0 / 4 (Excellente combinaison budget dynamique + LLM local + calendrier .ics)
+- Fiabilité & Logique Métier : 2.0 / 4 (Bugs sur les signes des montants, dates des transactions, et appels LLM séquentiels sans cache)
+- Frontend & UX              : 2.0 / 4 (UI agréable, mais #db-spent commenté, erreurs HTTP mal gérées, pas de liste des transactions/événements)
+- Qualité, Git & Tests       : 1.0 / 4 (Pas de README.md, pas de tests unitaires, budget.db et multiples fichiers .ics commités dans Git)
+
+Résumé :
+Très bon prototype / Proof of Concept (PoC) avec une base saine et bien découpée, mais qui nécessite de sécuriser la logique métier (dates, signes des montants, cache LLM, gestion d'erreurs HTTP) et de nettoyer le dépôt Git pour devenir une application fiable au quotidien.
