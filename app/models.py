@@ -23,6 +23,16 @@ class EventCostCache(Base):
     estimated_cost = Column(Float, default=0.0, nullable=False)
 
 
+class CalendarEvent(Base):
+    __tablename__ = "calendar_events"
+
+    id = Column(Integer, primary_key=True, index=True)
+    uid = Column(String, unique=True, index=True, nullable=True)
+    title = Column(String, nullable=False)
+    date = Column(Date, nullable=False, index=True)
+    estimated_cost = Column(Float, default=0.0, nullable=False)
+
+
 class MerchantRule(Base):
     __tablename__ = "merchant_rules"
 
@@ -43,6 +53,15 @@ class FixedBill(Base):
     is_active = Column(Boolean, default=True, nullable=False)
 
 
+class SavingsGoal(Base):
+    __tablename__ = "savings_goals"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String, nullable=False)
+    target_amount = Column(Float, nullable=False)
+    current_saved = Column(Float, default=0.0, nullable=False)
+
+
 class BudgetSettings(Base):
     __tablename__ = "budget_settings"
 
@@ -51,5 +70,6 @@ class BudgetSettings(Base):
     monthly_income = Column(Float, default=2000.0, nullable=False)
     savings_target_percent = Column(Float, default=20.0, nullable=False)
     fixed_bills = Column(Float, default=800.0, nullable=False)
+    payday_day = Column(Integer, default=1, nullable=False)
     preferred_llm_model = Column(String, default="gemma2:2b", nullable=False)
     preferred_vision_model = Column(String, default="qwen3.5:9b", nullable=False)

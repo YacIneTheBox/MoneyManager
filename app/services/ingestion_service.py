@@ -3,12 +3,12 @@ from datetime import date
 import io
 import re
 import subprocess
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 from pypdf import PdfReader
 from sqlalchemy.orm import Session
 
 from app import models
-from app.schemas import normalize_category
+from app.schemas import PreviewTransactionItem, normalize_category
 from app.services.llm_client import (
     LLMService,
     classify_with_heuristics,
@@ -69,6 +69,16 @@ def _parse_float_cell(val: str) -> Optional[float]:
         return None
 
 
+def _make_tx_signature(tx_date: date, amount: float, clean_merchant: str) -> Tuple[date, float, str]:
+    norm_merch = re.sub(r"[^a-z0-9]", "", clean_merchant.lower())[:12]
+    return (tx_date, round(abs(float(amount)), 2), norm_merch)
+
+
+def get_existing_signatures(db: Session) -> Set[Tuple[date, float, str]]:
+    rows = db.query(models.Transaction.date, models.Transaction.amount, models.Transaction.clean_merchant).all()
+    return {_make_tx_signature(r[0], r[1], r[2] or "") for r in rows if r[0] and r[1] is not None}
+
+
 def match_saved_merchant_rule(
     raw_text: str, candidate_merchant: str, rules: List[models.MerchantRule]
 ) -> Optional[models.MerchantRule]:
@@ -85,22 +95,22 @@ class IngestionService:
     def __init__(self, llm_service: LLMService):
         self.llm_service = llm_service
 
-    async def resolve_and_save_items(
+    async def prepare_preview_items(
         self,
         raw_items: List[Dict[str, Any]],
         db: Session,
         ref_date: Optional[date] = None,
         llm_model: Optional[str] = None,
-    ) -> Tuple[List[models.Transaction], int]:
+    ) -> List[PreviewTransactionItem]:
         """
-        Prend une liste d'éléments bruts extraits (CSV, PDF ou Image),
-        convertit systématiquement les montants négatifs (ex: -0.50, -9.80) en valeurs absolues positives,
-        applique les préférences commerçants sauvegardées par l'utilisateur, et enregistre en base SQLite.
+        Prépare et classifie une liste de transactions candidates (avec détection des doublons)
+        pour prévisualisation avant enregistrement.
         """
         today = ref_date or date.today()
         rules = db.query(models.MerchantRule).all()
-        saved_transactions: List[models.Transaction] = []
-        skipped = 0
+        existing_sigs = get_existing_signatures(db)
+        seen_in_batch: Set[Tuple[date, float, str]] = set()
+        preview_list: List[PreviewTransactionItem] = []
 
         for item in raw_items:
             raw_text = str(item.get("raw_text") or "").strip()
@@ -118,7 +128,6 @@ class IngestionService:
                 parsed_amt = extract_amount_from_text(raw_text)
 
             if parsed_amt is None or parsed_amt <= 0.0:
-                skipped += 1
                 continue
 
             amount_val = round(parsed_amt, 2)
@@ -136,14 +145,12 @@ class IngestionService:
             category = item.get("category")
             is_recurring = bool(item.get("is_recurring", False))
 
-            # 1. Vérifier les préférences commerçants sauvegardées par l'utilisateur
             matched_rule = match_saved_merchant_rule(raw_text, clean_merchant, rules)
             if matched_rule:
                 clean_merchant = matched_rule.clean_merchant
                 category = matched_rule.category
                 is_recurring = matched_rule.is_recurring
             else:
-                # 2. Vérifier le dictionnaire heuristique
                 heur = classify_with_heuristics(f"{raw_text} {clean_merchant}")
                 if heur:
                     if not item.get("clean_merchant"):
@@ -152,7 +159,6 @@ class IngestionService:
                         category = heur[1]
                     is_recurring = heur[2]
                 elif not category or normalize_category(category) == "Other":
-                    # 3. Appel LLM si le commerçant est inconnu
                     try:
                         ai_res = await self.llm_service.classify_transaction(
                             raw_text or f"{clean_merchant} {amount_val} EUR",
@@ -166,16 +172,54 @@ class IngestionService:
                         category = normalize_category(category or "Other")
 
             final_category = normalize_category(category or "Other")
+            final_merchant = clean_merchant or "Inconnu"
             if not raw_text:
-                raw_text = f"{tx_date.strftime('%d/%m/%Y')} {clean_merchant} -{amount_val:.2f} EUR"
+                raw_text = f"{tx_date.strftime('%d/%m/%Y')} {final_merchant} -{amount_val:.2f} EUR"
+
+            sig = _make_tx_signature(tx_date, amount_val, final_merchant)
+            is_dup = (sig in existing_sigs) or (sig in seen_in_batch)
+            seen_in_batch.add(sig)
+
+            preview_list.append(
+                PreviewTransactionItem(
+                    date=tx_date,
+                    clean_merchant=final_merchant,
+                    amount=amount_val,
+                    category=final_category,
+                    is_recurring=is_recurring,
+                    raw_text=raw_text,
+                    is_duplicate=is_dup,
+                )
+            )
+
+        return preview_list
+
+    async def resolve_and_save_items(
+        self,
+        raw_items: List[Dict[str, Any]],
+        db: Session,
+        ref_date: Optional[date] = None,
+        llm_model: Optional[str] = None,
+        skip_duplicates: bool = False,
+    ) -> Tuple[List[models.Transaction], int]:
+        preview_items = await self.prepare_preview_items(
+            raw_items=raw_items, db=db, ref_date=ref_date, llm_model=llm_model
+        )
+        saved_transactions: List[models.Transaction] = []
+        skipped = max(0, len(raw_items) - len(preview_items))
+
+        for p_item in preview_items:
+            if skip_duplicates and p_item.is_duplicate:
+                skipped += 1
+                continue
 
             db_tx = models.Transaction(
-                date=tx_date,
-                raw_text=raw_text,
-                clean_merchant=clean_merchant or "Inconnu",
-                amount=amount_val,
-                category=final_category,
-                is_recurring=is_recurring,
+                date=p_item.date,
+                raw_text=p_item.raw_text,
+                clean_merchant=p_item.clean_merchant,
+                amount=p_item.amount,
+                category=p_item.category,
+                is_recurring=p_item.is_recurring,
             )
             db.add(db_tx)
             saved_transactions.append(db_tx)
@@ -289,12 +333,6 @@ class IngestionService:
         return self.parse_text_lines(extracted_text, ref_date=ref_date)
 
     def parse_text_lines(self, text: str, ref_date: Optional[date] = None) -> List[Dict[str, Any]]:
-        """
-        Extrait les lignes de transactions depuis un relevé PDF ou un texte OCR,
-        en gérant à la fois les lignes complètes (Date + Libellé + Montant) et les
-        captures d'applications bancaires où la date est un en-tête de section
-        (ex: "Lundi 5 octobre") suivi des commerçants et montants.
-        """
         items: List[Dict[str, Any]] = []
         lines = [line.strip() for line in text.splitlines() if line.strip()]
         current_section_date: Optional[date] = None
@@ -321,13 +359,11 @@ class IngestionService:
             line_date = extract_date_from_text(line, ref_date=ref_date)
             line_amt = extract_amount_from_text(line)
 
-            # Cas 1 : En-tête de date seul (ex: "Lundi 5 octobre")
             if line_date is not None and line_amt is None:
                 current_section_date = line_date
                 pending_merchant = None
                 continue
 
-            # Cas 2 : Ligne contenant à la fois une date et un montant
             if line_date is not None and line_amt is not None and line_amt > 0:
                 current_section_date = line_date
                 items.append(
@@ -341,7 +377,6 @@ class IngestionService:
                 pending_merchant = None
                 continue
 
-            # Cas 3 : Ligne avec montant (sous un en-tête de date ou avec le commerçant à la ligne précédente)
             if line_amt is not None and line_amt > 0:
                 line_cleaned_merch = clean_merchant_heuristically(line)
                 merchant = pending_merchant or line_cleaned_merch or "Transaction"
@@ -356,7 +391,6 @@ class IngestionService:
                 )
                 pending_merchant = None
             else:
-                # Ligne de texte sans montant -> probablement le nom du commerçant (ex: "VILLEJUIF SUPERM")
                 cleaned_candidate = clean_merchant_heuristically(line)
                 if cleaned_candidate and len(cleaned_candidate) >= 2:
                     pending_merchant = cleaned_candidate
@@ -393,7 +427,6 @@ class IngestionService:
         vision_model: Optional[str] = None,
     ) -> Tuple[List[Dict[str, Any]], List[str]]:
         notes: List[str] = []
-        # 1. Utiliser le modèle Vision Ollama (qwen3.5:9b)
         try:
             vision_txs = await self.llm_service.extract_transactions_from_image(
                 content, vision_model=vision_model
@@ -404,7 +437,6 @@ class IngestionService:
         except Exception as e:
             notes.append(f"Vision LLM indisponible ({str(e)[:80]}), bascule sur OCR Tesseract.")
 
-        # 2. Fallback sur Tesseract OCR local avec --psm 6 et langue disponible
         for lang_args in (["-l", "afr", "--psm", "6"], ["--psm", "6"]):
             try:
                 proc = subprocess.run(

@@ -83,6 +83,7 @@ class BudgetCalculationRequest(BaseModel):
     fixed_bills: float = Field(..., ge=0, description="Rent, subscriptions, fixed overhead")
     days_in_month: int = Field(default=30, ge=28, le=31)
     current_day: int = Field(..., ge=1, le=31, description="Day of the month (e.g. 5 for the 5th)")
+    payday_day: int = Field(default=1, ge=1, le=31, description="Day of month salary arrives (1-31)")
     already_spent_liquid: float = Field(default=0.0, ge=0, description="Cumulative flexible spending so far")
     upcoming_event_reserves: float = Field(default=0.0, ge=0, description="Sum of funds earmarked for upcoming events")
 
@@ -92,6 +93,10 @@ class BudgetCalculationResponse(BaseModel):
     total_savings_amount: float
     remaining_liquid_pool: float
     database_spent_total: float = 0.0
+    cycle_start: Optional[date] = None
+    cycle_end: Optional[date] = None
+    remaining_days_in_cycle: Optional[int] = None
+    current_bank_balance: Optional[float] = None
 
 
 class BalancePredictionRequest(BaseModel):
@@ -100,6 +105,7 @@ class BalancePredictionRequest(BaseModel):
     monthly_income: float = Field(..., gt=0)
     savings_target_percent: float = Field(..., ge=0, le=100)
     fixed_bills: float = Field(..., ge=0)
+    payday_day: int = Field(default=1, ge=1, le=31)
     current_day: Optional[int] = Field(default=None, ge=1, le=31)
 
 
@@ -116,17 +122,15 @@ class BalancePredictionResponse(BaseModel):
     target_date: date
     days_until_target: int
     paydays_crossed: int
+    payday_day: int = 1
     current_bank_balance: float
     savings_target_percent: float
-    # Projection basée sur le respect du % d'épargne choisi
     projected_balance_target_plan: float
     cumulative_savings_set_aside: float
     projected_liquid_checking: float
     target_daily_allowance: float
-    # Projection basée sur le rythme réel des dépenses enregistrées en base
     real_daily_burn_rate: float
     projected_balance_real_pace: float
-    # Comparatif multi-taux d'épargne (ex: 0%, 10%, 20%, 30%, 40%)
     comparison_tiers: List[SavingsTierComparison]
 
 
@@ -146,6 +150,8 @@ class TransactionClassifiedResponse(BaseModel):
     category: CategoryType = "Other"
     is_recurring: bool = False
     transaction_date: Optional[date] = None
+    is_duplicate: bool = False
+    new_bank_balance: Optional[float] = None
 
     @field_validator("amount", mode="before")
     @classmethod
@@ -196,10 +202,73 @@ class TransactionUpdate(BaseModel):
         return normalize_category(v)
 
 
+class PreviewTransactionItem(BaseModel):
+    date: date
+    clean_merchant: str
+    amount: float = Field(..., gt=0)
+    category: CategoryType = "Other"
+    is_recurring: bool = False
+    raw_text: str
+    is_duplicate: bool = False
+
+    @field_validator("amount", mode="before")
+    @classmethod
+    def positive_preview_amount(cls, v: object) -> float:
+        return round(abs(float(v)), 2)
+
+    @field_validator("category", mode="before")
+    @classmethod
+    def coerce_preview_cat(cls, v: object) -> str:
+        return normalize_category(v)
+
+
+class IngestionPreviewResponse(BaseModel):
+    source_type: Literal["csv", "pdf", "image"]
+    items: List[PreviewTransactionItem]
+    duplicate_count: int = 0
+    notes: List[str] = []
+
+
+class IngestionConfirmRequest(BaseModel):
+    source_type: Literal["csv", "pdf", "image"] = "image"
+    items: List[PreviewTransactionItem]
+
+
+class BulkIngestionResponse(BaseModel):
+    source_type: Literal["csv", "pdf", "image"]
+    imported_count: int
+    skipped_count: int
+    transactions: List[TransactionRead]
+    new_bank_balance: Optional[float] = None
+    notes: List[str] = []
+
+
 class UpcomingEvent(BaseModel):
+    id: Optional[int] = None
     title: str
     date: date
     estimated_cost: float = 0.0
+
+
+class CalendarEventCreate(BaseModel):
+    title: str = Field(..., min_length=1)
+    date: date
+    estimated_cost: Optional[float] = Field(default=None, ge=0)
+
+
+class CalendarEventUpdate(BaseModel):
+    title: Optional[str] = None
+    date: Optional[date] = None
+    estimated_cost: Optional[float] = Field(default=None, ge=0)
+
+
+class CalendarEventRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    title: str
+    date: date
+    estimated_cost: float
 
 
 class EventCostUpdateRequest(BaseModel):
@@ -212,6 +281,7 @@ class BudgetSettingsSchema(BaseModel):
     monthly_income: float = Field(default=2000.0, gt=0)
     savings_target_percent: float = Field(default=20.0, ge=0, le=100)
     fixed_bills: float = Field(default=800.0, ge=0)
+    payday_day: int = Field(default=1, ge=1, le=31)
     preferred_llm_model: str = Field(default="gemma2:2b")
     preferred_vision_model: str = Field(default="qwen3.5:9b")
 
@@ -250,9 +320,32 @@ class FixedBillRead(BaseModel):
     is_active: bool
 
 
+class SavingsGoalCreate(BaseModel):
+    name: str = Field(..., min_length=1, examples=["Vacances d'été"])
+    target_amount: float = Field(..., gt=0)
+    current_saved: float = Field(default=0.0, ge=0)
+
+
+class SavingsGoalUpdate(BaseModel):
+    name: Optional[str] = None
+    target_amount: Optional[float] = Field(default=None, gt=0)
+    current_saved: Optional[float] = Field(default=None, ge=0)
+
+
+class SavingsGoalRead(BaseModel):
+    id: int
+    name: str
+    target_amount: float
+    current_saved: float
+    remaining_needed: float
+    progress_percent: float
+    days_to_reach: Optional[int] = None
+    estimated_completion_date: Optional[date] = None
+
+
 class MerchantRuleCreate(BaseModel):
-    merchant_key: str = Field(..., min_length=1, description="Mot-clé ou nom commerçant à reconnaître")
-    clean_merchant: str = Field(..., min_length=1, description="Nom propre affiché")
+    merchant_key: str = Field(..., min_length=1)
+    clean_merchant: str = Field(..., min_length=1)
     category: CategoryType = "Other"
     is_recurring: bool = False
 
@@ -270,14 +363,6 @@ class MerchantRuleRead(BaseModel):
     clean_merchant: str
     category: str
     is_recurring: bool
-
-
-class BulkIngestionResponse(BaseModel):
-    source_type: Literal["csv", "pdf", "image"]
-    imported_count: int
-    skipped_count: int
-    transactions: List[TransactionRead]
-    notes: List[str] = []
 
 
 class CalendarBudgetSyncResponse(BaseModel):

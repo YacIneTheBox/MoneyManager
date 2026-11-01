@@ -13,7 +13,7 @@
         <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-3 border-b border-gray-800 pb-4">
             <div>
                 <h1 class="text-3xl font-bold text-blue-400">AI Cashflow Routing</h1>
-                <p class="text-gray-400 text-sm">Local LLM, Vision OCR, Prédiction de Solde & Préférences Mémorisées</p>
+                <p class="text-gray-400 text-sm">Cycle Salarial, Calendrier Interactif, Prévisualisation Vision/CSV/PDF & Prédiction de Solde</p>
             </div>
             <div class="flex items-center gap-3">
                 <span id="prefs-saved-badge" class="text-xs px-3 py-1.5 rounded-full bg-gray-800 text-gray-400 border border-gray-700">
@@ -34,9 +34,13 @@
                 </div>
                 <div class="space-y-4">
                     <div class="bg-indigo-950/40 border border-indigo-700/60 p-3 rounded-lg">
-                        <label class="block text-xs font-semibold uppercase tracking-wide text-indigo-300">Solde Actuel du Compte en Banque (€)</label>
+                        <div class="flex items-center justify-between">
+                            <label class="block text-xs font-semibold uppercase tracking-wide text-indigo-300">Solde Actuel du Compte en Banque (€)</label>
+                            <span class="text-[11px] text-indigo-400">Débité auto à chaque dépense</span>
+                        </div>
                         <input type="number" id="bank-balance" value="1500" step="10" onchange="onPreferenceFieldChange()" class="w-full bg-gray-800 rounded p-2 mt-1 text-xl font-mono font-bold text-white border border-indigo-500/60 focus:border-indigo-400 outline-none">
                     </div>
+
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
                             <label class="block text-sm text-gray-400">Revenu Mensuel (€)</label>
@@ -47,16 +51,22 @@
                             <input type="number" id="savings" value="20" min="0" max="100" step="1" onchange="onPreferenceFieldChange()" class="w-full bg-gray-700 rounded p-2 mt-1 text-white border border-gray-600 focus:border-blue-500 outline-none">
                         </div>
                     </div>
-                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
                         <div>
-                            <label class="block text-sm text-gray-400">Charges Fixes Totales (€)</label>
+                            <label class="block text-xs text-gray-400">Charges Fixes (€)</label>
                             <input type="number" id="fixed" value="800" min="0" step="10" onchange="onPreferenceFieldChange()" class="w-full bg-gray-700 rounded p-2 mt-1 text-white border border-gray-600 focus:border-blue-500 outline-none">
                         </div>
                         <div>
-                            <label class="block text-sm text-gray-400">Jour du Mois</label>
+                            <label class="block text-xs text-emerald-300 font-medium" title="Jour du mois où vous recevez votre salaire (1 à 31)">Jour de Paie (1-31)</label>
+                            <input type="number" id="payday" value="1" min="1" max="31" onchange="onPreferenceFieldChange()" class="w-full bg-gray-700 rounded p-2 mt-1 text-emerald-300 font-bold border border-emerald-700/70 focus:border-emerald-400 outline-none">
+                        </div>
+                        <div>
+                            <label class="block text-xs text-gray-400">Jour Actuel</label>
                             <input type="number" id="day" value="1" min="1" max="31" onchange="syncBudget()" class="w-full bg-gray-700 rounded p-2 mt-1 text-white border border-gray-600 focus:border-blue-500 outline-none">
                         </div>
                     </div>
+
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1 border-t border-gray-700/70">
                         <div>
                             <label class="block text-xs text-gray-400">Modèle LLM Texte (Ollama)</label>
@@ -67,48 +77,53 @@
                             <input type="text" id="vision-model" value="qwen3.5:9b" onchange="onPreferenceFieldChange()" class="w-full bg-gray-700/80 text-sm rounded p-1.5 mt-1 text-gray-200 border border-gray-600 focus:border-blue-500 outline-none">
                         </div>
                     </div>
+
                     <button onclick="syncBudget()" class="w-full bg-blue-600 hover:bg-blue-500 text-white font-bold py-2.5 px-4 rounded transition">
-                        Calculer & Synchroniser le Calendrier
+                        Calculer & Synchroniser le Cycle
                     </button>
                 </div>
             </div>
 
             <!-- Output Dashboard -->
-            <div class="bg-gray-800 p-6 rounded-lg shadow-lg border border-gray-700 flex flex-col justify-center">
-                <h2 class="text-xl font-semibold mb-4 text-green-400">Limites en Temps Réel</h2>
-                <div class="space-y-6">
-                    <div>
-                        <p class="text-sm text-gray-400">Budget Journalier Disponible (Daily Liquid Limit)</p>
-                        <p id="daily-limit" class="text-5xl font-bold mt-1">€0.00</p>
+            <div class="bg-gray-800 p-6 rounded-lg shadow-lg border border-gray-700 flex flex-col justify-between">
+                <div>
+                    <div class="flex items-center justify-between mb-3">
+                        <h2 class="text-xl font-semibold text-green-400">Limites du Cycle Salarial</h2>
+                        <span id="cycle-badge" class="text-xs font-mono bg-emerald-950/70 text-emerald-300 border border-emerald-700/60 px-2.5 py-1 rounded">
+                            Cycle en cours
+                        </span>
                     </div>
-                    <div class="grid grid-cols-2 gap-4">
-                        <div class="bg-gray-700 p-3 rounded">
-                            <p class="text-xs text-gray-400">Reste à vivre (Pool)</p>
-                            <p id="rem-pool" class="text-lg font-mono">€0.00</p>
-                        </div>
-                        <div class="bg-gray-700 p-3 rounded">
-                            <p class="text-xs text-gray-400">Réserves Calendrier</p>
-                            <p id="cal-reserves" class="text-lg font-mono text-purple-300">€0.00</p>
-                        </div>
-                        <div class="bg-gray-700 p-3 rounded">
-                            <p class="text-xs text-gray-400">Déjà Dépensé ce mois (DB)</p>
-                            <p id="db-spent" class="text-lg font-mono text-red-400">€0.00</p>
-                        </div>
-                        <div class="bg-gray-700 p-3 rounded">
-                            <p class="text-xs text-gray-400">Épargne Verrouillée / mois</p>
-                            <p id="locked-sav" class="text-lg font-mono text-blue-400">€0.00</p>
-                        </div>
+                    <p class="text-sm text-gray-400">Budget Journalier Disponible (Daily Liquid Limit)</p>
+                    <p id="daily-limit" class="text-5xl font-bold mt-1">€0.00</p>
+                </div>
+
+                <div class="grid grid-cols-2 gap-4 mt-6">
+                    <div class="bg-gray-700 p-3 rounded">
+                        <p class="text-xs text-gray-400">Reste à vivre sur le cycle</p>
+                        <p id="rem-pool" class="text-lg font-mono">€0.00</p>
+                    </div>
+                    <div class="bg-gray-700 p-3 rounded">
+                        <p class="text-xs text-gray-400">Réserves Calendrier (Cycle)</p>
+                        <p id="cal-reserves" class="text-lg font-mono text-purple-300">€0.00</p>
+                    </div>
+                    <div class="bg-gray-700 p-3 rounded">
+                        <p class="text-xs text-gray-400">Dépensé sur ce cycle (DB)</p>
+                        <p id="db-spent" class="text-lg font-mono text-red-400">€0.00</p>
+                    </div>
+                    <div class="bg-gray-700 p-3 rounded">
+                        <p class="text-xs text-gray-400">Épargne Verrouillée / cycle</p>
+                        <p id="locked-sav" class="text-lg font-mono text-blue-400">€0.00</p>
                     </div>
                 </div>
             </div>
         </div>
 
-        <!-- Future Bank Balance Predictor Section -->
-        <div class="bg-gray-800 p-6 rounded-lg shadow-lg border border-indigo-700/60 space-y-5">
+        <!-- Future Bank Balance Predictor & Savings Goals Section -->
+        <div class="bg-gray-800 p-6 rounded-lg shadow-lg border border-indigo-700/60 space-y-6">
             <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-4 border-b border-gray-700 pb-4">
                 <div>
-                    <h2 class="text-xl font-semibold text-indigo-400">Simulateur & Prédiction du Solde Bancaire Futur</h2>
-                    <p class="text-xs text-gray-400">Estimez combien sera sur votre compte en banque à une date précise selon le pourcentage mis de côté.</p>
+                    <h2 class="text-xl font-semibold text-indigo-400">Simulateur de Solde Futur & Objectifs d'Épargne</h2>
+                    <p class="text-xs text-gray-400">Basé sur votre jour de paie (<span id="pred-payday-label">le 1 du mois</span>) et votre pourcentage mis de côté.</p>
                 </div>
                 <div class="flex flex-wrap items-center gap-2">
                     <label class="text-xs text-gray-300 font-medium">Date cible :</label>
@@ -154,7 +169,7 @@
                     <thead class="uppercase text-gray-400 border-b border-gray-700">
                         <tr>
                             <th class="py-2 pr-2">% Mis de Côté</th>
-                            <th class="py-2 px-2">Épargne / Mois</th>
+                            <th class="py-2 px-2">Épargne / Cycle</th>
                             <th class="py-2 px-2">Budget / Jour</th>
                             <th class="py-2 px-2">Épargne Cumulée à la Date Cible</th>
                             <th class="py-2 pl-2 text-right">Solde Final du Compte en Banque</th>
@@ -163,12 +178,64 @@
                     <tbody id="pred-tiers-body" class="divide-y divide-gray-700/70"></tbody>
                 </table>
             </div>
+
+            <!-- Named Savings Goals / Tirelires (Idea #5) -->
+            <div class="pt-4 border-t border-gray-700 space-y-4">
+                <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                    <div>
+                        <h3 class="text-lg font-semibold text-emerald-400">Mes Objectifs d'Épargne (Tirelires & Projets)</h3>
+                        <p class="text-xs text-gray-400">Calcul automatique de la date exacte d'atteinte selon votre % mis de côté.</p>
+                    </div>
+                </div>
+                <div class="flex flex-wrap gap-2">
+                    <input type="text" id="goal-name" placeholder="Nom du projet (ex: Vacances d'été, Nouveau PC...)" class="flex-1 min-w-[180px] bg-gray-700 rounded p-2 text-sm text-white border border-gray-600 outline-none">
+                    <input type="number" id="goal-target" placeholder="Objectif € (ex: 800)" min="1" step="10" class="w-36 bg-gray-700 rounded p-2 text-sm text-white border border-gray-600 outline-none">
+                    <input type="number" id="goal-saved" placeholder="Déjà mis € (0)" min="0" step="10" class="w-36 bg-gray-700 rounded p-2 text-sm text-white border border-gray-600 outline-none">
+                    <button onclick="addSavingsGoal()" class="bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold px-4 py-2 rounded transition">
+                        + Créer l'objectif
+                    </button>
+                </div>
+                <div id="savings-goals-list" class="grid grid-cols-1 md:grid-cols-2 gap-4"></div>
+            </div>
+        </div>
+
+        <!-- Interactive Visual Calendar Section -->
+        <div class="bg-gray-800 p-6 rounded-lg shadow-lg border border-purple-700/50 space-y-5">
+            <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+                <div>
+                    <h2 class="text-xl font-semibold text-purple-400">Calendrier Budgétaire Interactif</h2>
+                    <p class="text-xs text-gray-400">Cliquez sur n'importe quel jour du calendrier pour ajouter un événement, ou modifiez son coût réservé en direct (synchronisé avec <code class="text-purple-300">my_calendar.ics</code>).</p>
+                </div>
+                <div class="flex items-center gap-2">
+                    <button onclick="changeCalendarMonth(-1)" class="bg-gray-700 hover:bg-gray-600 px-3 py-1.5 rounded text-sm font-bold">◀</button>
+                    <span id="cal-month-title" class="text-base font-bold text-white min-w-[150px] text-center capitalize"></span>
+                    <button onclick="changeCalendarMonth(1)" class="bg-gray-700 hover:bg-gray-600 px-3 py-1.5 rounded text-sm font-bold">▶</button>
+                    <button onclick="resetCalendarToToday()" class="bg-purple-900/50 hover:bg-purple-800/60 border border-purple-600 text-purple-200 px-3 py-1.5 rounded text-xs">Aujourd'hui</button>
+                </div>
+            </div>
+
+            <!-- Quick Add Event Form -->
+            <div class="bg-gray-900/70 p-3.5 rounded-lg border border-gray-700 flex flex-wrap items-center gap-3">
+                <span class="text-xs font-semibold text-purple-300 uppercase">Nouvel événement :</span>
+                <input type="date" id="new-ev-date" class="bg-gray-800 rounded px-2.5 py-1.5 text-sm text-white border border-gray-600 outline-none">
+                <input type="text" id="new-ev-title" placeholder="Titre (ex: Dîner anniversaire, Train Paris, Cinéma...)" class="flex-1 min-w-[200px] bg-gray-800 rounded px-3 py-1.5 text-sm text-white border border-gray-600 outline-none">
+                <input type="number" id="new-ev-cost" placeholder="Coût € (auto via IA si vide)" min="0" step="1" class="w-48 bg-gray-800 rounded px-3 py-1.5 text-sm text-white border border-gray-600 outline-none">
+                <button onclick="createCalendarEventFromBar()" class="bg-purple-600 hover:bg-purple-500 text-white text-sm font-semibold px-4 py-1.5 rounded transition">
+                    + Ajouter au Calendrier
+                </button>
+            </div>
+
+            <!-- 7-Day Visual Calendar Grid -->
+            <div class="grid grid-cols-7 gap-1.5 text-center text-xs font-semibold uppercase text-gray-400 pb-1">
+                <div>Lun</div><div>Mar</div><div>Mer</div><div>Jeu</div><div>Ven</div><div>Sam</div><div>Dim</div>
+            </div>
+            <div id="interactive-calendar-grid" class="grid grid-cols-7 gap-1.5"></div>
         </div>
 
         <!-- Multi-Channel Transaction Ingestion Hub -->
         <div class="bg-gray-800 p-6 rounded-lg shadow-lg border border-gray-700 space-y-5">
             <div>
-                <h2 class="text-xl font-semibold text-green-400">Ajouter / Importer des Transactions</h2>
+                <h2 class="text-xl font-semibold text-green-400">Ajouter / Importer des Transactions (avec Prévisualisation & Anti-Doublon)</h2>
                 <p class="text-xs text-gray-400">Saisie texte, export bancaire CSV, relevé PDF, ou Capture d'écran (Glisser-déposer ou <kbd class="px-1.5 py-0.5 bg-gray-700 rounded border border-gray-600 text-gray-200">Ctrl+V</kbd>)</p>
             </div>
 
@@ -183,7 +250,7 @@
                         </div>
                     </div>
                     <button onclick="logTransaction()" class="w-full bg-green-600 hover:bg-green-500 text-white font-semibold py-2 px-4 rounded transition text-sm">
-                        Analyser & Enregistrer
+                        Analyser, Débiter & Enregistrer
                     </button>
                 </div>
 
@@ -196,10 +263,10 @@
                      class="bg-gray-900/60 p-4 rounded-lg border-2 border-dashed border-gray-600 hover:border-blue-400 cursor-pointer transition flex flex-col items-center justify-center text-center space-y-2 min-h-[120px]">
                     <input type="file" id="file-upload" accept=".csv,.pdf,image/png,image/jpeg,image/webp" class="hidden" onchange="handleFileSelect(event)">
                     <div class="text-sm font-semibold text-blue-300">
-                        2. Importer CSV, PDF ou Capture d'écran
+                        2. Importer CSV, PDF ou Capture d'écran (Prévisualisation avant import)
                     </div>
                     <p class="text-xs text-gray-400">
-                        Cliquez pour choisir un fichier (<strong>.csv</strong>, <strong>.pdf</strong>, <strong>.png</strong>, <strong>.jpg</strong>), glissez-déposez ici, ou faites <kbd class="px-1.5 py-0.5 bg-gray-700 rounded text-gray-200">Ctrl+V</kbd> pour coller une capture d'écran !
+                        Cliquez pour choisir un fichier (<strong>.csv</strong>, <strong>.pdf</strong>, <strong>.png</strong>, <strong>.jpg</strong>), glissez-déposez ici, ou faites <kbd class="px-1.5 py-0.5 bg-gray-700 rounded text-gray-200">Ctrl+V</kbd> !
                     </p>
                 </div>
             </div>
@@ -253,42 +320,68 @@
             </div>
         </div>
 
-        <!-- Upcoming Calendar Events & Transactions History -->
-        <div class="grid grid-cols-1 lg:grid-cols-3 gap-8">
-            <!-- Upcoming Events -->
-            <div class="bg-gray-800 p-6 rounded-lg shadow-lg border border-gray-700">
-                <h2 class="text-xl font-semibold mb-3 text-purple-400">Événements Calendrier</h2>
-                <div id="events-list" class="space-y-3 text-sm text-gray-300">
-                    <p class="text-gray-500 italic">Chargement des événements...</p>
-                </div>
+        <!-- Transactions History Table -->
+        <div class="bg-gray-800 p-6 rounded-lg shadow-lg border border-gray-700">
+            <div class="flex items-center justify-between mb-3">
+                <h2 class="text-xl font-semibold text-blue-300">Historique des Transactions</h2>
+                <button onclick="loadTransactions()" class="text-xs bg-gray-700 hover:bg-gray-600 px-3 py-1 rounded text-gray-300">
+                    Actualiser
+                </button>
             </div>
-
-            <!-- Transactions Table -->
-            <div class="lg:col-span-2 bg-gray-800 p-6 rounded-lg shadow-lg border border-gray-700">
-                <div class="flex items-center justify-between mb-3">
-                    <h2 class="text-xl font-semibold text-blue-300">Historique des Transactions</h2>
-                    <button onclick="loadTransactions()" class="text-xs bg-gray-700 hover:bg-gray-600 px-3 py-1 rounded text-gray-300">
-                        Actualiser
-                    </button>
-                </div>
-                <div class="overflow-x-auto">
-                    <table class="w-full text-left text-sm">
-                        <thead class="text-xs uppercase text-gray-400 border-b border-gray-700">
-                            <tr>
-                                <th class="py-2 pr-2">Date</th>
-                                <th class="py-2 px-2">Commerçant</th>
-                                <th class="py-2 px-2">Catégorie</th>
-                                <th class="py-2 px-2">Montant</th>
-                                <th class="py-2 px-2 text-center" title="Exclu des dépenses variables quotidiennes">Fixe/Réc.</th>
-                                <th class="py-2 pl-2 text-right">Action</th>
-                            </tr>
-                        </thead>
-                        <tbody id="tx-table-body" class="divide-y divide-gray-700"></tbody>
-                    </table>
-                </div>
+            <div class="overflow-x-auto">
+                <table class="w-full text-left text-sm">
+                    <thead class="text-xs uppercase text-gray-400 border-b border-gray-700">
+                        <tr>
+                            <th class="py-2 pr-2">Date</th>
+                            <th class="py-2 px-2">Commerçant</th>
+                            <th class="py-2 px-2">Catégorie</th>
+                            <th class="py-2 px-2">Montant</th>
+                            <th class="py-2 px-2 text-center" title="Exclu des dépenses variables quotidiennes">Fixe/Réc.</th>
+                            <th class="py-2 pl-2 text-right">Action</th>
+                        </tr>
+                    </thead>
+                    <tbody id="tx-table-body" class="divide-y divide-gray-700"></tbody>
+                </table>
             </div>
         </div>
 
+    </div>
+
+    <!-- PREVIEW MODAL FOR CSV / PDF / SCREENSHOT IMPORTS (IDEAS #1 & #3) -->
+    <div id="preview-modal" class="hidden fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-4">
+        <div class="bg-gray-800 border border-gray-600 rounded-xl shadow-2xl max-w-4xl w-full max-h-[85vh] flex flex-col">
+            <div class="flex items-center justify-between px-6 py-4 border-b border-gray-700">
+                <div>
+                    <h3 class="text-lg font-bold text-white">Vérification avant import (<span id="preview-source-label">IMAGE</span>)</h3>
+                    <p id="preview-subtitle" class="text-xs text-gray-400">Décochez ou modifiez les lignes souhaitées. Les doublons détectés sont décochés par défaut.</p>
+                </div>
+                <button onclick="closePreviewModal()" class="text-gray-400 hover:text-white text-xl font-bold">✕</button>
+            </div>
+            <div class="p-6 overflow-y-auto flex-1">
+                <table class="w-full text-left text-xs">
+                    <thead class="uppercase text-gray-400 border-b border-gray-700">
+                        <tr>
+                            <th class="py-2 pr-2">Importer</th>
+                            <th class="py-2 px-2">Date</th>
+                            <th class="py-2 px-2">Commerçant</th>
+                            <th class="py-2 px-2">Catégorie</th>
+                            <th class="py-2 px-2">Montant (€)</th>
+                            <th class="py-2 px-2 text-center">Fixe/Réc.</th>
+                            <th class="py-2 pl-2">Statut</th>
+                        </tr>
+                    </thead>
+                    <tbody id="preview-table-body" class="divide-y divide-gray-700"></tbody>
+                </table>
+            </div>
+            <div class="flex items-center justify-between px-6 py-4 border-t border-gray-700 bg-gray-900/50 rounded-b-xl">
+                <button onclick="closePreviewModal()" class="px-4 py-2 rounded bg-gray-700 hover:bg-gray-600 text-sm text-gray-200">
+                    Annuler
+                </button>
+                <button onclick="confirmPreviewImport()" class="px-6 py-2 rounded bg-green-600 hover:bg-green-500 text-sm font-bold text-white">
+                    Confirmer l'import & Débiter le solde
+                </button>
+            </div>
+        </div>
     </div>
 
     <script>
@@ -307,6 +400,11 @@
             "Subscriptions",
             "Other"
         ];
+
+        let currentCalYear = new Date().getFullYear();
+        let currentCalMonth = new Date().getMonth() + 1; // 1-12
+        let pendingPreviewSourceType = "image";
+        let pendingPreviewRows = [];
 
         function formatApiError(errorData, status) {
             if (!errorData) return `Erreur HTTP ${status}`;
@@ -352,6 +450,7 @@
         window.addEventListener("DOMContentLoaded", async () => {
             const today = new Date();
             document.getElementById("day").value = today.getDate();
+            document.getElementById("new-ev-date").value = today.toISOString().split("T")[0];
 
             const defaultTarget = new Date();
             defaultTarget.setDate(defaultTarget.getDate() + 30);
@@ -361,6 +460,8 @@
             await Promise.all([
                 loadFixedBills(),
                 loadMerchantRules(),
+                loadSavingsGoals(),
+                loadInteractiveCalendar(),
                 syncBudget(),
                 loadTransactions(),
                 runBalancePrediction()
@@ -376,7 +477,7 @@
                     const blob = item.getAsFile();
                     if (blob) {
                         const file = new File([blob], "capture_ecran.png", { type: blob.type || "image/png" });
-                        await uploadIngestionFile(file);
+                        await uploadIngestionFileForPreview(file);
                     }
                     return;
                 }
@@ -388,12 +489,14 @@
                 const res = await fetch(`${API_BASE}/settings`);
                 if (res.ok) {
                     const s = await res.json();
-                    document.getElementById("bank-balance").value = s.current_bank_balance ?? 1500;
+                    document.getElementById("bank-balance").value = Number(s.current_bank_balance ?? 1500).toFixed(2);
                     document.getElementById("income").value = s.monthly_income;
                     document.getElementById("savings").value = s.savings_target_percent;
                     document.getElementById("savings-slider").value = s.savings_target_percent;
                     document.getElementById("slider-savings-label").innerText = `${s.savings_target_percent}%`;
                     document.getElementById("fixed").value = s.fixed_bills;
+                    document.getElementById("payday").value = s.payday_day || 1;
+                    document.getElementById("pred-payday-label").innerText = `le ${s.payday_day || 1} du mois`;
                     document.getElementById("llm-model").value = s.preferred_llm_model || "gemma2:2b";
                     document.getElementById("vision-model").value = s.preferred_vision_model || "qwen3.5:9b";
                 }
@@ -404,14 +507,17 @@
 
         async function onPreferenceFieldChange() {
             const savVal = parseFloat(document.getElementById("savings").value || "20");
+            const paydayVal = parseInt(document.getElementById("payday").value || "1", 10);
             document.getElementById("savings-slider").value = savVal;
             document.getElementById("slider-savings-label").innerText = `${savVal}%`;
+            document.getElementById("pred-payday-label").innerText = `le ${paydayVal} du mois`;
 
             const payload = {
                 current_bank_balance: parseFloat(document.getElementById("bank-balance").value || "0"),
                 monthly_income: parseFloat(document.getElementById("income").value || "2000"),
                 savings_target_percent: savVal,
                 fixed_bills: parseFloat(document.getElementById("fixed").value || "0"),
+                payday_day: paydayVal,
                 preferred_llm_model: document.getElementById("llm-model").value.trim() || "gemma2:2b",
                 preferred_vision_model: document.getElementById("vision-model").value.trim() || "qwen3.5:9b"
             };
@@ -423,10 +529,295 @@
                 });
                 if (res.ok) {
                     flashSavedBadge("✓ Préférences enregistrées automatiquement");
-                    await Promise.all([syncBudget(), runBalancePrediction()]);
+                    await Promise.all([
+                        syncBudget(),
+                        runBalancePrediction(),
+                        loadSavingsGoals(),
+                        loadInteractiveCalendar()
+                    ]);
                 }
             } catch (e) {
                 console.error("Failed to save settings:", e);
+            }
+        }
+
+        // ====================================================================
+        // OBJECTIFS D'ÉPARGNE / TIRELIRES (IDÉE #5)
+        // ====================================================================
+        async function loadSavingsGoals() {
+            const container = document.getElementById("savings-goals-list");
+            try {
+                const res = await fetch(`${API_BASE}/savings-goals`);
+                if (!res.ok) return;
+                const goals = await res.json();
+                container.innerHTML = "";
+
+                if (goals.length === 0) {
+                    container.innerHTML = `<p class="text-xs text-gray-500 italic col-span-2">Aucun objectif d'épargne défini. Créez-en un ci-dessus (ex: Vacances 800€) pour voir sa date d'atteinte.</p>`;
+                    return;
+                }
+
+                goals.forEach(g => {
+                    const card = document.createElement("div");
+                    card.className = "bg-gray-900/70 p-4 rounded-lg border border-gray-700 space-y-2";
+
+                    const etaText = g.days_to_reach === 0
+                        ? "🎉 Objectif atteint !"
+                        : (g.estimated_completion_date
+                            ? `Atteint le ${g.estimated_completion_date} (dans ${g.days_to_reach} j)`
+                            : "Augmentez votre % d'épargne pour calculer la date");
+
+                    card.innerHTML = `
+                        <div class="flex items-center justify-between">
+                            <span class="font-bold text-white text-sm">${g.name}</span>
+                            <button onclick="deleteSavingsGoal(${g.id})" class="text-xs text-red-400 hover:text-red-300">✕</button>
+                        </div>
+                        <div class="flex items-center justify-between text-xs text-gray-300 font-mono">
+                            <span>€${g.current_saved.toFixed(2)} / €${g.target_amount.toFixed(2)} (${g.progress_percent}%)</span>
+                            <span class="text-emerald-300">Reste: €${g.remaining_needed.toFixed(2)}</span>
+                        </div>
+                        <div class="w-full bg-gray-700 h-2 rounded-full overflow-hidden">
+                            <div class="bg-emerald-500 h-full transition-all" style="width: ${Math.min(100, g.progress_percent)}%"></div>
+                        </div>
+                        <div class="flex items-center justify-between pt-1">
+                            <span class="text-[11px] text-indigo-300">${etaText}</span>
+                            <div class="flex items-center gap-1">
+                                <span class="text-[11px] text-gray-400">Déjà mis: €</span>
+                                <input type="number" value="${g.current_saved}" min="0" step="10"
+                                    onchange="updateSavingsGoalSaved(${g.id}, this.value)"
+                                    class="w-20 bg-gray-800 text-xs font-mono text-right rounded px-1.5 py-0.5 border border-gray-600 text-white">
+                            </div>
+                        </div>
+                    `;
+                    container.appendChild(card);
+                });
+            } catch (e) {
+                console.error("Failed to load savings goals:", e);
+            }
+        }
+
+        async function addSavingsGoal() {
+            const nameEl = document.getElementById("goal-name");
+            const targetEl = document.getElementById("goal-target");
+            const savedEl = document.getElementById("goal-saved");
+
+            const name = nameEl.value.trim();
+            const target_amount = parseFloat(targetEl.value);
+            const current_saved = parseFloat(savedEl.value || "0");
+            if (!name || isNaN(target_amount) || target_amount <= 0) return;
+
+            const res = await fetch(`${API_BASE}/savings-goals`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ name, target_amount, current_saved })
+            });
+            if (res.ok) {
+                nameEl.value = "";
+                targetEl.value = "";
+                savedEl.value = "";
+                await loadSavingsGoals();
+                flashSavedBadge("✓ Objectif d'épargne créé");
+            }
+        }
+
+        async function updateSavingsGoalSaved(id, newSaved) {
+            await fetch(`${API_BASE}/savings-goals/${id}`, {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ current_saved: Math.max(0, parseFloat(newSaved || "0")) })
+            });
+            await loadSavingsGoals();
+            flashSavedBadge("✓ Progression mise à jour");
+        }
+
+        async function deleteSavingsGoal(id) {
+            await fetch(`${API_BASE}/savings-goals/${id}`, { method: "DELETE" });
+            await loadSavingsGoals();
+        }
+
+        // ====================================================================
+        // CALENDRIER INTERACTIF VISUEL
+        // ====================================================================
+        function changeCalendarMonth(delta) {
+            currentCalMonth += delta;
+            if (currentCalMonth > 12) {
+                currentCalMonth = 1;
+                currentCalYear += 1;
+            } else if (currentCalMonth < 1) {
+                currentCalMonth = 12;
+                currentCalYear -= 1;
+            }
+            loadInteractiveCalendar();
+        }
+
+        function resetCalendarToToday() {
+            const now = new Date();
+            currentCalYear = now.getFullYear();
+            currentCalMonth = now.getMonth() + 1;
+            loadInteractiveCalendar();
+        }
+
+        async function loadInteractiveCalendar() {
+            const grid = document.getElementById("interactive-calendar-grid");
+            const titleEl = document.getElementById("cal-month-title");
+            const monthDate = new Date(currentCalYear, currentCalMonth - 1, 1);
+            titleEl.textContent = monthDate.toLocaleDateString("fr-FR", { month: "long", year: "numeric" });
+
+            try {
+                const res = await fetch(`${API_BASE}/calendar/events?year=${currentCalYear}&month=${currentCalMonth}`);
+                const events = res.ok ? await res.json() : [];
+                const eventsByDay = {};
+                events.forEach(ev => {
+                    const d = parseInt(ev.date.split("-")[2], 10);
+                    if (!eventsByDay[d]) eventsByDay[d] = [];
+                    eventsByDay[d].push(ev);
+                });
+
+                const daysInMonth = new Date(currentCalYear, currentCalMonth, 0).getDate();
+                // Lundi = 0 ... Dimanche = 6
+                const firstWeekday = (new Date(currentCalYear, currentCalMonth - 1, 1).getDay() + 6) % 7;
+                const paydayDay = parseInt(document.getElementById("payday").value || "1", 10);
+                const clampedPayday = Math.min(paydayDay, daysInMonth);
+                const todayStr = new Date().toISOString().split("T")[0];
+
+                grid.innerHTML = "";
+
+                for (let i = 0; i < firstWeekday; i++) {
+                    const emptyCell = document.createElement("div");
+                    emptyCell.className = "bg-gray-900/30 rounded min-h-[88px] border border-gray-800/60";
+                    grid.appendChild(emptyCell);
+                }
+
+                for (let day = 1; day <= daysInMonth; day++) {
+                    const dateIso = `${currentCalYear}-${String(currentCalMonth).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+                    const isToday = dateIso === todayStr;
+                    const isPayday = day === clampedPayday;
+
+                    const cell = document.createElement("div");
+                    cell.className = `rounded p-2 min-h-[88px] border transition flex flex-col justify-between cursor-pointer ${
+                        isToday
+                            ? "bg-blue-950/40 border-blue-500"
+                            : "bg-gray-900/70 border-gray-700/80 hover:border-purple-500/70"
+                    }`;
+                    cell.onclick = (e) => {
+                        if (e.target.tagName === "INPUT" || e.target.tagName === "BUTTON") return;
+                        document.getElementById("new-ev-date").value = dateIso;
+                        document.getElementById("new-ev-title").focus();
+                    };
+
+                    const header = document.createElement("div");
+                    header.className = "flex items-center justify-between text-xs";
+                    header.innerHTML = `
+                        <span class="${isToday ? "font-bold text-blue-300" : "text-gray-400 font-mono"}">${day}</span>
+                        ${isPayday ? `<span class="text-[10px] bg-emerald-950 text-emerald-300 border border-emerald-700 px-1 rounded" title="Jour de paie">💰 Paie</span>` : ""}
+                    `;
+                    cell.appendChild(header);
+
+                    const evList = document.createElement("div");
+                    evList.className = "space-y-1 mt-1";
+                    (eventsByDay[day] || []).forEach(ev => {
+                        const badge = document.createElement("div");
+                        badge.className = "bg-purple-950/80 border border-purple-700/70 rounded px-1.5 py-1 text-[11px] flex items-center justify-between gap-1";
+
+                        const leftTitle = document.createElement("span");
+                        leftTitle.className = "truncate text-purple-200 font-medium";
+                        leftTitle.title = ev.title;
+                        leftTitle.textContent = ev.title;
+
+                        const rightControls = document.createElement("div");
+                        rightControls.className = "flex items-center gap-1 shrink-0";
+
+                        const costIn = document.createElement("input");
+                        costIn.type = "number";
+                        costIn.min = "0";
+                        costIn.step = "1";
+                        costIn.value = Number(ev.estimated_cost).toFixed(0);
+                        costIn.title = "Modifier le coût estimé (€)";
+                        costIn.className = "w-12 bg-gray-900 text-right text-[10px] font-mono text-purple-200 rounded px-1 py-0.5 border border-purple-700";
+                        costIn.onchange = () => updateCalendarEventCost(ev.id, costIn.value);
+
+                        const delBtn = document.createElement("button");
+                        delBtn.className = "text-red-400 hover:text-red-300 text-[10px] font-bold";
+                        delBtn.textContent = "✕";
+                        delBtn.onclick = () => deleteCalendarEvent(ev.id);
+
+                        rightControls.appendChild(costIn);
+                        rightControls.appendChild(delBtn);
+
+                        badge.appendChild(leftTitle);
+                        badge.appendChild(rightControls);
+                        evList.appendChild(badge);
+                    });
+
+                    cell.appendChild(evList);
+                    grid.appendChild(cell);
+                }
+            } catch (e) {
+                console.error("Failed to load interactive calendar:", e);
+            }
+        }
+
+        async function createCalendarEventFromBar() {
+            const dateEl = document.getElementById("new-ev-date");
+            const titleEl = document.getElementById("new-ev-title");
+            const costEl = document.getElementById("new-ev-cost");
+
+            const evDate = dateEl.value;
+            const title = titleEl.value.trim();
+            if (!evDate || !title) return;
+
+            const payload = { title, date: evDate };
+            if (costEl.value !== "") {
+                payload.estimated_cost = Math.max(0, parseFloat(costEl.value));
+            }
+
+            const res = await fetch(`${API_BASE}/calendar/events`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(payload)
+            });
+            if (res.ok) {
+                titleEl.value = "";
+                costEl.value = "";
+                const dParts = evDate.split("-");
+                currentCalYear = parseInt(dParts[0], 10);
+                currentCalMonth = parseInt(dParts[1], 10);
+                flashSavedBadge("✓ Événement ajouté au calendrier (.ics & DB)");
+                await Promise.all([
+                    loadInteractiveCalendar(),
+                    syncBudget(),
+                    runBalancePrediction()
+                ]);
+            }
+        }
+
+        async function updateCalendarEventCost(eventId, newCost) {
+            const res = await fetch(`${API_BASE}/calendar/events/${eventId}`, {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ estimated_cost: Math.max(0, parseFloat(newCost || "0")) })
+            });
+            if (res.ok) {
+                flashSavedBadge("✓ Coût d'événement mis à jour");
+                await Promise.all([
+                    loadInteractiveCalendar(),
+                    syncBudget(),
+                    runBalancePrediction()
+                ]);
+            }
+        }
+
+        async function deleteCalendarEvent(eventId) {
+            const res = await fetch(`${API_BASE}/calendar/events/${eventId}`, {
+                method: "DELETE"
+            });
+            if (res.ok) {
+                flashSavedBadge("✓ Événement supprimé");
+                await Promise.all([
+                    loadInteractiveCalendar(),
+                    syncBudget(),
+                    runBalancePrediction()
+                ]);
             }
         }
 
@@ -443,6 +834,7 @@
                 monthly_income: parseFloat(document.getElementById("income").value || "2000"),
                 savings_target_percent: parseFloat(document.getElementById("savings").value || "20"),
                 fixed_bills: parseFloat(document.getElementById("fixed").value || "0"),
+                payday_day: parseInt(document.getElementById("payday").value || "1", 10),
                 current_day: parseInt(document.getElementById("day").value || "1", 10)
             };
 
@@ -456,7 +848,7 @@
                 const pred = await res.json();
 
                 document.getElementById("pred-horizon-info").innerText =
-                    `Horizon : ${pred.days_until_target} jour(s) • ${pred.paydays_crossed} cycle(s) de paie traversé(s)`;
+                    `Horizon : ${pred.days_until_target} jour(s) • ${pred.paydays_crossed} jour(s) de paie (le ${pred.payday_day}) traversé(s)`;
 
                 document.getElementById("pred-target-balance").innerText =
                     `€${pred.projected_balance_target_plan.toFixed(2)}`;
@@ -482,7 +874,7 @@
 
                     tr.innerHTML = `
                         <td class="py-2 pr-2 font-mono">${tier.savings_percent.toFixed(0)}% ${isSelected ? "★" : ""}</td>
-                        <td class="py-2 px-2 font-mono text-blue-300">€${tier.monthly_savings_amount.toFixed(2)}/mois</td>
+                        <td class="py-2 px-2 font-mono text-blue-300">€${tier.monthly_savings_amount.toFixed(2)}/cycle</td>
                         <td class="py-2 px-2 font-mono">€${tier.daily_allowance.toFixed(2)}/jour</td>
                         <td class="py-2 px-2 font-mono text-green-300">+€${tier.projected_saved_portion.toFixed(2)}</td>
                         <td class="py-2 pl-2 text-right font-mono text-white">€${tier.projected_bank_balance.toFixed(2)}</td>
@@ -495,7 +887,7 @@
         }
 
         // ====================================================================
-        // CHARGES FIXES MÉMORISÉES
+        // CHARGES FIXES & RÈGLES COMMERÇANTS MÉMORISÉES
         // ====================================================================
         async function loadFixedBills() {
             const container = document.getElementById("fixed-bills-list");
@@ -597,9 +989,6 @@
             flashSavedBadge("✓ Charge fixe supprimée");
         }
 
-        // ====================================================================
-        // RÈGLES COMMERÇANTS MÉMORISÉES
-        // ====================================================================
         async function loadMerchantRules() {
             const container = document.getElementById("merchant-rules-list");
             try {
@@ -683,7 +1072,7 @@
         }
 
         // ====================================================================
-        // INGESTION FICHIERS (CSV, PDF, CAPTURE D'ÉCRAN)
+        // INGESTION FICHIERS AVEC MODALE DE PRÉVISUALISATION (IDÉES #1 & #3)
         // ====================================================================
         function handleDragOver(e) {
             e.preventDefault();
@@ -700,28 +1089,28 @@
             handleDragLeave(e);
             const files = e.dataTransfer?.files;
             if (files && files.length > 0) {
-                await uploadIngestionFile(files[0]);
+                await uploadIngestionFileForPreview(files[0]);
             }
         }
 
         async function handleFileSelect(e) {
             const files = e.target.files;
             if (files && files.length > 0) {
-                await uploadIngestionFile(files[0]);
+                await uploadIngestionFileForPreview(files[0]);
                 e.target.value = "";
             }
         }
 
-        async function uploadIngestionFile(file) {
+        async function uploadIngestionFileForPreview(file) {
             const statusEl = document.getElementById("tx-status");
-            statusEl.innerText = `Analyse de "${file.name}" en cours (extraction & classification)...`;
+            statusEl.innerText = `Analyse de "${file.name}" en cours (extraction & détection des doublons)...`;
             statusEl.className = "text-sm text-yellow-400 min-h-[1.25rem]";
 
             const formData = new FormData();
             formData.append("file", file);
 
             try {
-                const response = await fetch(`${API_BASE}/transactions/ingest/file`, {
+                const response = await fetch(`${API_BASE}/transactions/ingest/preview`, {
                     method: "POST",
                     body: formData
                 });
@@ -731,82 +1120,129 @@
                     throw new Error(formatApiError(errData, response.status));
                 }
 
-                const result = await response.json();
-                const notesStr = result.notes && result.notes.length ? ` (${result.notes.join(" ")})` : "";
-                statusEl.innerText = `✓ ${result.imported_count} transaction(s) importée(s) depuis ${result.source_type.toUpperCase()}${notesStr}`;
+                const preview = await response.json();
+                statusEl.innerText = `✓ ${preview.items.length} transaction(s) détectée(s). Vérifiez la fenêtre de prévisualisation.`;
+                statusEl.className = "text-sm text-blue-400 min-h-[1.25rem]";
+
+                openPreviewModal(preview);
+            } catch (error) {
+                console.error("File preview error:", error);
+                statusEl.innerText = `Erreur d'analyse : ${error.message}`;
+                statusEl.className = "text-sm text-red-400 min-h-[1.25rem]";
+            }
+        }
+
+        function openPreviewModal(preview) {
+            pendingPreviewSourceType = preview.source_type;
+            pendingPreviewRows = preview.items.map(item => ({
+                ...item,
+                selected: !item.is_duplicate
+            }));
+
+            document.getElementById("preview-source-label").textContent = preview.source_type.toUpperCase();
+            const tbody = document.getElementById("preview-table-body");
+            tbody.innerHTML = "";
+
+            pendingPreviewRows.forEach((row, idx) => {
+                const tr = document.createElement("tr");
+                tr.className = row.is_duplicate ? "bg-amber-950/20 text-gray-400" : "text-white";
+
+                const catOptions = CATEGORIES.map(
+                    c => `<option value="${c}" ${c === row.category ? "selected" : ""}>${c}</option>`
+                ).join("");
+
+                tr.innerHTML = `
+                    <td class="py-2 pr-2">
+                        <input type="checkbox" ${row.selected ? "checked" : ""}
+                            onchange="pendingPreviewRows[${idx}].selected = this.checked">
+                    </td>
+                    <td class="py-2 px-2">
+                        <input type="date" value="${row.date}"
+                            onchange="pendingPreviewRows[${idx}].date = this.value"
+                            class="bg-gray-700 rounded px-2 py-1 text-xs text-white border border-gray-600">
+                    </td>
+                    <td class="py-2 px-2">
+                        <input type="text" value="${row.clean_merchant.replace(/"/g, '&quot;')}"
+                            onchange="pendingPreviewRows[${idx}].clean_merchant = this.value"
+                            class="bg-gray-700 rounded px-2 py-1 text-xs text-white border border-gray-600 w-full">
+                    </td>
+                    <td class="py-2 px-2">
+                        <select onchange="pendingPreviewRows[${idx}].category = this.value"
+                            class="bg-gray-700 rounded px-2 py-1 text-xs text-white border border-gray-600">
+                            ${catOptions}
+                        </select>
+                    </td>
+                    <td class="py-2 px-2">
+                        <input type="number" step="0.01" min="0.01" value="${Number(row.amount).toFixed(2)}"
+                            onchange="pendingPreviewRows[${idx}].amount = parseFloat(this.value || '0')"
+                            class="w-20 bg-gray-700 rounded px-2 py-1 text-xs font-mono text-right text-white border border-gray-600">
+                    </td>
+                    <td class="py-2 px-2 text-center">
+                        <input type="checkbox" ${row.is_recurring ? "checked" : ""}
+                            onchange="pendingPreviewRows[${idx}].is_recurring = this.checked">
+                    </td>
+                    <td class="py-2 pl-2">
+                        ${row.is_duplicate
+                            ? `<span class="text-[10px] bg-amber-900/60 border border-amber-600 text-amber-200 px-2 py-0.5 rounded">Doublon détecté</span>`
+                            : `<span class="text-[10px] bg-green-900/50 border border-green-700 text-green-300 px-2 py-0.5 rounded">Nouveau</span>`
+                        }
+                    </td>
+                `;
+                tbody.appendChild(tr);
+            });
+
+            document.getElementById("preview-modal").classList.remove("hidden");
+        }
+
+        function closePreviewModal() {
+            document.getElementById("preview-modal").classList.add("hidden");
+        }
+
+        async function confirmPreviewImport() {
+            const selectedItems = pendingPreviewRows.filter(r => r.selected && r.amount > 0);
+            const statusEl = document.getElementById("tx-status");
+
+            if (selectedItems.length === 0) {
+                closePreviewModal();
+                statusEl.innerText = "Aucune transaction sélectionnée pour l'import.";
+                statusEl.className = "text-sm text-gray-400 min-h-[1.25rem]";
+                return;
+            }
+
+            try {
+                const res = await fetch(`${API_BASE}/transactions/ingest/confirm`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        source_type: pendingPreviewSourceType,
+                        items: selectedItems
+                    })
+                });
+                if (!res.ok) {
+                    const errData = await res.json().catch(() => null);
+                    throw new Error(formatApiError(errData, res.status));
+                }
+                const result = await res.json();
+                closePreviewModal();
+
+                if (result.new_bank_balance !== null && result.new_bank_balance !== undefined) {
+                    document.getElementById("bank-balance").value = Number(result.new_bank_balance).toFixed(2);
+                }
+
+                statusEl.innerText = `✓ ${result.imported_count} transaction(s) confirmée(s) et débitée(s) du solde bancaire !`;
                 statusEl.className = "text-sm text-green-400 min-h-[1.25rem]";
 
                 await Promise.all([syncBudget(), loadTransactions(), runBalancePrediction()]);
-            } catch (error) {
-                console.error("File ingestion error:", error);
-                statusEl.innerText = `Erreur d'import : ${error.message}`;
+            } catch (e) {
+                console.error("Confirm import error:", e);
+                statusEl.innerText = `Erreur de confirmation : ${e.message}`;
                 statusEl.className = "text-sm text-red-400 min-h-[1.25rem]";
             }
         }
 
         // ====================================================================
-        // CALENDRIER & SYNCHRONISATION DU BUDGET
+        // SYNCHRONISATION DU BUDGET SUR LE CYCLE SALARIAL
         // ====================================================================
-        function renderEvents(events) {
-            const container = document.getElementById("events-list");
-            if (!events || events.length === 0) {
-                container.innerHTML = `<p class="text-gray-500 italic">Aucun événement restant ce mois-ci.</p>`;
-                return;
-            }
-            container.innerHTML = "";
-            events.forEach(ev => {
-                const row = document.createElement("div");
-                row.className = "flex items-center justify-between bg-gray-700/60 p-2.5 rounded border border-gray-600";
-
-                const info = document.createElement("div");
-                const titleEl = document.createElement("p");
-                titleEl.className = "font-medium text-white";
-                titleEl.textContent = ev.title;
-                const dateEl = document.createElement("p");
-                dateEl.className = "text-xs text-gray-400";
-                dateEl.textContent = ev.date;
-                info.appendChild(titleEl);
-                info.appendChild(dateEl);
-
-                const costWrap = document.createElement("div");
-                costWrap.className = "flex items-center gap-1";
-                const euroSpan = document.createElement("span");
-                euroSpan.className = "text-gray-400 text-xs";
-                euroSpan.textContent = "€";
-
-                const costInput = document.createElement("input");
-                costInput.type = "number";
-                costInput.min = "0";
-                costInput.step = "1";
-                costInput.value = Number(ev.estimated_cost).toFixed(2);
-                costInput.className = "w-20 bg-gray-800 text-right text-sm rounded px-2 py-1 border border-gray-600 text-white";
-                costInput.onchange = () => updateEventCost(ev.title, parseFloat(costInput.value || "0"));
-
-                costWrap.appendChild(euroSpan);
-                costWrap.appendChild(costInput);
-
-                row.appendChild(info);
-                row.appendChild(costWrap);
-                container.appendChild(row);
-            });
-        }
-
-        async function updateEventCost(title, estimatedCost) {
-            try {
-                const res = await fetch(`${API_BASE}/events/cost`, {
-                    method: "PUT",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ title, estimated_cost: Math.max(0, estimatedCost) })
-                });
-                if (res.ok) {
-                    flashSavedBadge("✓ Coût d'événement mémorisé");
-                    await Promise.all([syncBudget(), runBalancePrediction()]);
-                }
-            } catch (e) {
-                console.error("Failed to update event cost:", e);
-            }
-        }
-
         async function syncBudget() {
             const now = new Date();
             const totalDaysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
@@ -815,6 +1251,7 @@
                 monthly_income: parseFloat(document.getElementById("income").value),
                 savings_target_percent: parseFloat(document.getElementById("savings").value),
                 fixed_bills: parseFloat(document.getElementById("fixed").value),
+                payday_day: parseInt(document.getElementById("payday").value || "1", 10),
                 current_day: parseInt(document.getElementById("day").value, 10),
                 days_in_month: totalDaysInMonth,
                 already_spent_liquid: 0.0,
@@ -842,8 +1279,12 @@
                 document.getElementById("db-spent").innerText = `€${budget.database_spent_total.toFixed(2)}`;
                 document.getElementById("cal-reserves").innerText = `€${data.total_event_reserves.toFixed(2)}`;
 
-                renderEvents(data.events_found);
-                showBanner("Budget & calendrier à jour", false);
+                if (budget.cycle_start && budget.cycle_end) {
+                    document.getElementById("cycle-badge").innerText =
+                        `Cycle : ${budget.cycle_start} → ${budget.cycle_end} (${budget.remaining_days_in_cycle}j restants)`;
+                }
+
+                showBanner("Budget & cycle à jour", false);
             } catch (error) {
                 console.error("Error syncing budget:", error);
                 showBanner(`Erreur: ${error.message}`, true);
@@ -934,6 +1375,7 @@
                 });
                 if (res.ok) {
                     flashSavedBadge("✓ Préférence commerçant mémorisée");
+                    await loadSettings();
                     await Promise.all([syncBudget(), loadTransactions(), loadMerchantRules(), runBalancePrediction()]);
                 }
             } catch (e) {
@@ -947,6 +1389,10 @@
                     method: "DELETE"
                 });
                 if (res.ok) {
+                    const data = await res.json();
+                    if (data.new_bank_balance !== undefined) {
+                        document.getElementById("bank-balance").value = Number(data.new_bank_balance).toFixed(2);
+                    }
                     await Promise.all([syncBudget(), loadTransactions(), runBalancePrediction()]);
                 }
             } catch (e) {
@@ -983,7 +1429,11 @@
                 }
 
                 const aiResult = await response.json();
-                statusEl.innerText = `✓ Enregistré : ${aiResult.clean_merchant} - €${Number(aiResult.amount).toFixed(2)} (${aiResult.category}) [${aiResult.transaction_date}]`;
+                if (aiResult.new_bank_balance !== null && aiResult.new_bank_balance !== undefined) {
+                    document.getElementById("bank-balance").value = Number(aiResult.new_bank_balance).toFixed(2);
+                }
+
+                statusEl.innerText = `✓ Enregistré & débité : ${aiResult.clean_merchant} - €${Number(aiResult.amount).toFixed(2)} (${aiResult.category}) [${aiResult.transaction_date}]`;
                 statusEl.className = "text-sm text-green-400 min-h-[1.25rem]";
                 inputEl.value = "";
                 dateEl.value = "";

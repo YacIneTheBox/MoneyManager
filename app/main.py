@@ -1,7 +1,9 @@
 import asyncio
 import calendar
-from datetime import date
+from datetime import date, timedelta
+import math
 from typing import List, Optional
+import uuid
 
 from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -19,12 +21,20 @@ from app.schemas import (
     BudgetSettingsSchema,
     BulkIngestionResponse,
     CalendarBudgetSyncResponse,
+    CalendarEventCreate,
+    CalendarEventRead,
+    CalendarEventUpdate,
     EventCostUpdateRequest,
     FixedBillCreate,
     FixedBillRead,
     FixedBillUpdate,
+    IngestionConfirmRequest,
+    IngestionPreviewResponse,
     MerchantRuleCreate,
     MerchantRuleRead,
+    SavingsGoalCreate,
+    SavingsGoalRead,
+    SavingsGoalUpdate,
     TransactionClassifiedResponse,
     TransactionClassifyRequest,
     TransactionRead,
@@ -32,7 +42,12 @@ from app.schemas import (
 )
 from app.services.calculator import BudgetEngine
 from app.services.calendar_service import CalendarService
-from app.services.ingestion_service import IngestionService, match_saved_merchant_rule
+from app.services.ingestion_service import (
+    IngestionService,
+    _make_tx_signature,
+    get_existing_signatures,
+    match_saved_merchant_rule,
+)
 from app.services.llm_client import (
     LLMService,
     extract_date_from_text,
@@ -57,6 +72,12 @@ def _ensure_schema_migrations() -> None:
                         "ALTER TABLE budget_settings ADD COLUMN current_bank_balance FLOAT DEFAULT 1500.0 NOT NULL"
                     )
                 )
+            if "payday_day" not in cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE budget_settings ADD COLUMN payday_day INTEGER DEFAULT 1 NOT NULL"
+                    )
+                )
             if "preferred_llm_model" not in cols:
                 conn.execute(
                     text(
@@ -73,7 +94,7 @@ def _ensure_schema_migrations() -> None:
 
 _ensure_schema_migrations()
 
-app = FastAPI(title="Local Dynamic Budgeting Engine", version="0.4.0")
+app = FastAPI(title="Local Dynamic Budgeting Engine", version="0.5.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -103,6 +124,7 @@ def _get_or_create_settings(db: Session) -> models.BudgetSettings:
             monthly_income=2000.0,
             savings_target_percent=20.0,
             fixed_bills=800.0,
+            payday_day=1,
             preferred_llm_model="gemma2:2b",
             preferred_vision_model="qwen3.5:9b",
         )
@@ -142,7 +164,7 @@ def health_check():
 
 
 # ============================================================================
-# PRÉFÉRENCES UTILISATEUR, CHARGES FIXES & RÈGLES COMMERÇANTS
+# PRÉFÉRENCES UTILISATEUR, CHARGES FIXES, RÈGLES COMMERÇANTS & TIRELIRES
 # ============================================================================
 
 @app.get("/settings", response_model=BudgetSettingsSchema)
@@ -153,6 +175,7 @@ def get_settings(db: Session = Depends(get_db)):
         monthly_income=row.monthly_income,
         savings_target_percent=row.savings_target_percent,
         fixed_bills=row.fixed_bills,
+        payday_day=row.payday_day,
         preferred_llm_model=row.preferred_llm_model,
         preferred_vision_model=row.preferred_vision_model,
     )
@@ -161,10 +184,11 @@ def get_settings(db: Session = Depends(get_db)):
 @app.put("/settings", response_model=BudgetSettingsSchema)
 def update_settings(payload: BudgetSettingsSchema, db: Session = Depends(get_db)):
     row = _get_or_create_settings(db)
-    row.current_bank_balance = payload.current_bank_balance
+    row.current_bank_balance = round(float(payload.current_bank_balance), 2)
     row.monthly_income = payload.monthly_income
     row.savings_target_percent = payload.savings_target_percent
     row.fixed_bills = payload.fixed_bills
+    row.payday_day = max(1, min(31, int(payload.payday_day)))
     row.preferred_llm_model = payload.preferred_llm_model.strip() or "gemma2:2b"
     row.preferred_vision_model = payload.preferred_vision_model.strip() or "qwen3.5:9b"
     db.commit()
@@ -174,6 +198,7 @@ def update_settings(payload: BudgetSettingsSchema, db: Session = Depends(get_db)
         monthly_income=row.monthly_income,
         savings_target_percent=row.savings_target_percent,
         fixed_bills=row.fixed_bills,
+        payday_day=row.payday_day,
         preferred_llm_model=row.preferred_llm_model,
         preferred_vision_model=row.preferred_vision_model,
     )
@@ -231,6 +256,91 @@ def delete_fixed_bill(bill_id: int, db: Session = Depends(get_db)):
     return {"status": "deleted", "id": bill_id, "fixed_bills_total": new_total}
 
 
+# ============================================================================
+# OBJECTIFS D'ÉPARGNE NOMMÉS / TIRELIRES (IDÉE #5)
+# ============================================================================
+
+def _compute_goal_read(
+    goal: models.SavingsGoal, settings_row: models.BudgetSettings
+) -> SavingsGoalRead:
+    remaining = max(0.0, round(goal.target_amount - goal.current_saved, 2))
+    progress = min(100.0, round((goal.current_saved / goal.target_amount) * 100.0, 1)) if goal.target_amount > 0 else 100.0
+
+    monthly_savings = settings_row.monthly_income * (settings_row.savings_target_percent / 100.0)
+    daily_savings_rate = monthly_savings / 30.0
+
+    if remaining <= 0:
+        days_needed: Optional[int] = 0
+        completion_date: Optional[date] = date.today()
+    elif daily_savings_rate > 0:
+        days_needed = int(math.ceil(remaining / daily_savings_rate))
+        completion_date = date.today() + timedelta(days=days_needed)
+    else:
+        days_needed = None
+        completion_date = None
+
+    return SavingsGoalRead(
+        id=goal.id,
+        name=goal.name,
+        target_amount=round(goal.target_amount, 2),
+        current_saved=round(goal.current_saved, 2),
+        remaining_needed=remaining,
+        progress_percent=progress,
+        days_to_reach=days_needed,
+        estimated_completion_date=completion_date,
+    )
+
+
+@app.get("/savings-goals", response_model=List[SavingsGoalRead])
+def list_savings_goals(db: Session = Depends(get_db)):
+    settings_row = _get_or_create_settings(db)
+    goals = db.query(models.SavingsGoal).order_by(models.SavingsGoal.id.asc()).all()
+    return [_compute_goal_read(g, settings_row) for g in goals]
+
+
+@app.post("/savings-goals", response_model=SavingsGoalRead)
+def create_savings_goal(payload: SavingsGoalCreate, db: Session = Depends(get_db)):
+    settings_row = _get_or_create_settings(db)
+    goal = models.SavingsGoal(
+        name=payload.name.strip(),
+        target_amount=round(abs(payload.target_amount), 2),
+        current_saved=round(abs(payload.current_saved), 2),
+    )
+    db.add(goal)
+    db.commit()
+    db.refresh(goal)
+    return _compute_goal_read(goal, settings_row)
+
+
+@app.patch("/savings-goals/{goal_id}", response_model=SavingsGoalRead)
+def update_savings_goal(
+    goal_id: int, payload: SavingsGoalUpdate, db: Session = Depends(get_db)
+):
+    settings_row = _get_or_create_settings(db)
+    goal = db.query(models.SavingsGoal).filter(models.SavingsGoal.id == goal_id).first()
+    if not goal:
+        raise HTTPException(status_code=404, detail="Objectif d'épargne introuvable")
+    if payload.name is not None:
+        goal.name = payload.name.strip()
+    if payload.target_amount is not None:
+        goal.target_amount = round(abs(payload.target_amount), 2)
+    if payload.current_saved is not None:
+        goal.current_saved = round(abs(payload.current_saved), 2)
+    db.commit()
+    db.refresh(goal)
+    return _compute_goal_read(goal, settings_row)
+
+
+@app.delete("/savings-goals/{goal_id}")
+def delete_savings_goal(goal_id: int, db: Session = Depends(get_db)):
+    goal = db.query(models.SavingsGoal).filter(models.SavingsGoal.id == goal_id).first()
+    if not goal:
+        raise HTTPException(status_code=404, detail="Objectif d'épargne introuvable")
+    db.delete(goal)
+    db.commit()
+    return {"status": "deleted", "id": goal_id}
+
+
 @app.get("/merchant-rules", response_model=List[MerchantRuleRead])
 def list_merchant_rules(db: Session = Depends(get_db)):
     return db.query(models.MerchantRule).order_by(models.MerchantRule.merchant_key.asc()).all()
@@ -274,15 +384,142 @@ def delete_merchant_rule(rule_id: int, db: Session = Depends(get_db)):
 
 
 # ============================================================================
-# CALCUL DU BUDGET, SYNCHRONISATION CALENDRIER & PRÉDICTION DU SOLDE FUTUR
+# CALENDRIER INTERACTIF (BIDIRECTIONNEL SQLITE <-> MY_CALENDAR.ICS)
+# ============================================================================
+
+@app.get("/calendar/events", response_model=List[CalendarEventRead])
+def list_calendar_events(
+    year: Optional[int] = Query(default=None),
+    month: Optional[int] = Query(default=None, ge=1, le=12),
+    db: Session = Depends(get_db),
+):
+    calendar_service.sync_ics_to_db(db)
+    query = db.query(models.CalendarEvent)
+    if year is not None:
+        query = query.filter(extract("year", models.CalendarEvent.date) == year)
+    if month is not None:
+        query = query.filter(extract("month", models.CalendarEvent.date) == month)
+    return query.order_by(models.CalendarEvent.date.asc(), models.CalendarEvent.id.asc()).all()
+
+
+@app.post("/calendar/events", response_model=CalendarEventRead)
+async def create_calendar_event(
+    payload: CalendarEventCreate, db: Session = Depends(get_db)
+):
+    calendar_service.sync_ics_to_db(db)
+    settings_row = _get_or_create_settings(db)
+    title_clean = payload.title.strip()
+
+    # Déterminer le coût : fourni manuellement, en cache, ou estimé par le LLM
+    cost: float
+    if payload.estimated_cost is not None:
+        cost = round(abs(float(payload.estimated_cost)), 2)
+    else:
+        cached = (
+            db.query(models.EventCostCache)
+            .filter(models.EventCostCache.event_title == title_clean)
+            .first()
+        )
+        if cached:
+            cost = cached.estimated_cost
+        else:
+            try:
+                cost = await llm_service.estimate_event_cost(
+                    title_clean, model_override=settings_row.preferred_llm_model
+                )
+            except Exception:
+                cost = 0.0
+
+    # Mettre à jour le cache de coût d'événement
+    cached_row = (
+        db.query(models.EventCostCache)
+        .filter(models.EventCostCache.event_title == title_clean)
+        .first()
+    )
+    if not cached_row:
+        db.add(models.EventCostCache(event_title=title_clean, estimated_cost=cost))
+    else:
+        cached_row.estimated_cost = cost
+
+    ev = models.CalendarEvent(
+        uid=f"mm-{uuid.uuid4().hex[:12]}@moneymanager.local",
+        title=title_clean,
+        date=payload.date,
+        estimated_cost=cost,
+    )
+    db.add(ev)
+    db.commit()
+    db.refresh(ev)
+
+    calendar_service.export_db_to_ics(db)
+    return ev
+
+
+@app.patch("/calendar/events/{event_id}", response_model=CalendarEventRead)
+def update_calendar_event(
+    event_id: int, payload: CalendarEventUpdate, db: Session = Depends(get_db)
+):
+    ev = (
+        db.query(models.CalendarEvent)
+        .filter(models.CalendarEvent.id == event_id)
+        .first()
+    )
+    if not ev:
+        raise HTTPException(status_code=404, detail="Événement introuvable")
+
+    if payload.title is not None and payload.title.strip():
+        ev.title = payload.title.strip()
+    if payload.date is not None:
+        ev.date = payload.date
+    if payload.estimated_cost is not None:
+        ev.estimated_cost = round(abs(float(payload.estimated_cost)), 2)
+        cached = (
+            db.query(models.EventCostCache)
+            .filter(models.EventCostCache.event_title == ev.title)
+            .first()
+        )
+        if not cached:
+            db.add(
+                models.EventCostCache(
+                    event_title=ev.title, estimated_cost=ev.estimated_cost
+                )
+            )
+        else:
+            cached.estimated_cost = ev.estimated_cost
+
+    db.commit()
+    db.refresh(ev)
+    calendar_service.export_db_to_ics(db)
+    return ev
+
+
+@app.delete("/calendar/events/{event_id}")
+def delete_calendar_event(event_id: int, db: Session = Depends(get_db)):
+    ev = (
+        db.query(models.CalendarEvent)
+        .filter(models.CalendarEvent.id == event_id)
+        .first()
+    )
+    if not ev:
+        raise HTTPException(status_code=404, detail="Événement introuvable")
+    db.delete(ev)
+    db.commit()
+    calendar_service.export_db_to_ics(db)
+    return {"status": "deleted", "id": event_id}
+
+
+# ============================================================================
+# CALCUL DU BUDGET (BASÉ SUR LE JOUR DE SALAIRE) & PRÉDICTION DU SOLDE FUTUR
 # ============================================================================
 
 @app.post("/budget/calculate", response_model=BudgetCalculationResponse)
 def calculate_budget(payload: BudgetCalculationRequest, db: Session = Depends(get_db)):
     try:
         ref_date = _get_safe_ref_date(payload.current_day)
-        payload.already_spent_liquid = BudgetEngine.get_monthly_spent_liquid(db, ref_date)
-        return BudgetEngine.calculate_daily_limit(payload)
+        payload.already_spent_liquid = BudgetEngine.get_monthly_spent_liquid(
+            db, ref_date, payday_day=payload.payday_day
+        )
+        return BudgetEngine.calculate_daily_limit(payload, ref_date=ref_date)
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -298,20 +535,17 @@ def predict_balance(payload: BalancePredictionRequest, db: Session = Depends(get
         )
 
         settings_row = _get_or_create_settings(db)
-        settings_row.current_bank_balance = payload.current_bank_balance
+        settings_row.current_bank_balance = round(float(payload.current_bank_balance), 2)
         settings_row.monthly_income = payload.monthly_income
         settings_row.savings_target_percent = payload.savings_target_percent
         settings_row.fixed_bills = payload.fixed_bills
+        settings_row.payday_day = payload.payday_day
         db.commit()
 
-        upcoming_events = calendar_service.extract_month_events(ref_date)
-        cached_rows = db.query(models.EventCostCache).all()
-        cost_map = {row.event_title: row.estimated_cost for row in cached_rows}
-        event_reserves = sum(
-            float(cost_map.get(ev.title.strip(), 0.0))
-            for ev in upcoming_events
-            if ev.date <= payload.target_date
+        upcoming_events = calendar_service.extract_cycle_events(
+            ref_date, payload.target_date, db
         )
+        event_reserves = sum(float(ev.estimated_cost) for ev in upcoming_events)
 
         return BudgetEngine.predict_future_balance(
             payload=payload,
@@ -335,10 +569,19 @@ async def sync_calendar_budget(
         settings_row.monthly_income = base_payload.monthly_income
         settings_row.savings_target_percent = base_payload.savings_target_percent
         settings_row.fixed_bills = base_payload.fixed_bills
+        settings_row.payday_day = base_payload.payday_day
         db.commit()
 
-        base_payload.already_spent_liquid = BudgetEngine.get_monthly_spent_liquid(db, ref_date)
-        upcoming_events = calendar_service.extract_month_events(ref_date)
+        cycle_start, cycle_end = BudgetEngine.get_payday_cycle_bounds(
+            ref_date, base_payload.payday_day
+        )
+        base_payload.already_spent_liquid = BudgetEngine.get_cycle_spent_liquid(
+            db, cycle_start, cycle_end
+        )
+
+        upcoming_events = calendar_service.extract_cycle_events(
+            ref_date, cycle_end, db
+        )
 
         cached_rows = db.query(models.EventCostCache).all()
         cost_map = {row.event_title: row.estimated_cost for row in cached_rows}
@@ -347,7 +590,7 @@ async def sync_calendar_budget(
             {
                 ev.title.strip()
                 for ev in upcoming_events
-                if ev.title.strip() and ev.title.strip() not in cost_map
+                if ev.title.strip() and ev.title.strip() not in cost_map and ev.estimated_cost == 0.0
             }
         )
 
@@ -365,16 +608,25 @@ async def sync_calendar_budget(
             for title, cost in results:
                 cost_map[title] = cost
                 db.add(models.EventCostCache(event_title=title, estimated_cost=cost))
+                for db_ev in (
+                    db.query(models.CalendarEvent)
+                    .filter(models.CalendarEvent.title == title)
+                    .all()
+                ):
+                    db_ev.estimated_cost = cost
             db.commit()
 
         total_reserves = 0.0
         for event in upcoming_events:
-            cost = round(float(cost_map.get(event.title.strip(), 0.0)), 2)
+            cost = round(
+                float(event.estimated_cost or cost_map.get(event.title.strip(), 0.0)), 2
+            )
             event.estimated_cost = cost
             total_reserves += cost
 
         base_payload.upcoming_event_reserves = round(total_reserves, 2)
-        new_budget = BudgetEngine.calculate_daily_limit(base_payload)
+        new_budget = BudgetEngine.calculate_daily_limit(base_payload, ref_date=ref_date)
+        new_budget.current_bank_balance = round(settings_row.current_bank_balance, 2)
 
         return CalendarBudgetSyncResponse(
             events_found=upcoming_events,
@@ -388,6 +640,7 @@ async def sync_calendar_budget(
 @app.put("/events/cost")
 def override_event_cost(payload: EventCostUpdateRequest, db: Session = Depends(get_db)):
     title_key = payload.title.strip()
+    cost_val = round(abs(payload.estimated_cost), 2)
     cached = (
         db.query(models.EventCostCache)
         .filter(models.EventCostCache.event_title == title_key)
@@ -396,83 +649,36 @@ def override_event_cost(payload: EventCostUpdateRequest, db: Session = Depends(g
     if not cached:
         cached = models.EventCostCache(
             event_title=title_key,
-            estimated_cost=round(abs(payload.estimated_cost), 2),
+            estimated_cost=cost_val,
         )
         db.add(cached)
     else:
-        cached.estimated_cost = round(abs(payload.estimated_cost), 2)
+        cached.estimated_cost = cost_val
+
+    for ev in (
+        db.query(models.CalendarEvent)
+        .filter(models.CalendarEvent.title == title_key)
+        .all()
+    ):
+        ev.estimated_cost = cost_val
+
     db.commit()
-    return {"title": title_key, "estimated_cost": cached.estimated_cost}
+    return {"title": title_key, "estimated_cost": cost_val}
 
 
 # ============================================================================
-# INGESTION MULTI-FORMAT DES TRANSACTIONS (TEXTE, CSV, PDF, CAPTURE D'ÉCRAN)
+# INGESTION, DÉDUPLICATION (#1), SOLDE AUTO (#2) & PRÉVISUALISATION (#3)
 # ============================================================================
 
-@app.post("/transactions/classify", response_model=TransactionClassifiedResponse)
-async def classify_transaction(
-    payload: TransactionClassifyRequest,
-    db: Session = Depends(get_db),
-):
-    try:
-        today = date.today()
-        settings_row = _get_or_create_settings(db)
-        extracted_date = payload.transaction_date or extract_date_from_text(
-            payload.raw_text, ref_date=today
-        )
-        tx_date = extracted_date or today
-
-        ai_result = await llm_service.classify_transaction(
-            payload.raw_text,
-            ref_date=today,
-            model_override=settings_row.preferred_llm_model,
-        )
-
-        rules = db.query(models.MerchantRule).all()
-        matched_rule = match_saved_merchant_rule(
-            payload.raw_text, ai_result.clean_merchant, rules
-        )
-        if matched_rule:
-            ai_result.clean_merchant = matched_rule.clean_merchant
-            ai_result.category = matched_rule.category
-            ai_result.is_recurring = matched_rule.is_recurring
-
-        ai_result.transaction_date = tx_date
-
-        new_db_transaction = models.Transaction(
-            date=tx_date,
-            raw_text=payload.raw_text,
-            clean_merchant=ai_result.clean_merchant,
-            amount=abs(float(ai_result.amount)),
-            category=ai_result.category,
-            is_recurring=ai_result.is_recurring,
-        )
-
-        db.add(new_db_transaction)
-        db.commit()
-        db.refresh(new_db_transaction)
-
-        ai_result.id = new_db_transaction.id
-        return ai_result
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"LLM or DB error: {str(e)}")
-
-
-@app.post("/transactions/ingest/file", response_model=BulkIngestionResponse)
-async def ingest_transaction_file(
-    file: UploadFile = File(...),
-    db: Session = Depends(get_db),
-):
+async def _extract_raw_items_from_upload(
+    file: UploadFile, settings_row: models.BudgetSettings, today: date
+) -> tuple[str, list[dict], list[str]]:
     content = await file.read()
     if not content:
         raise HTTPException(status_code=400, detail="Le fichier envoyé est vide.")
 
     filename = (file.filename or "").lower()
     content_type = (file.content_type or "").lower()
-    settings_row = _get_or_create_settings(db)
-    today = date.today()
     notes: List[str] = []
 
     if filename.endswith(".csv") or "csv" in content_type:
@@ -504,19 +710,182 @@ async def ingest_transaction_file(
             detail=f"Aucune transaction détectée dans ce fichier ({source_type.upper()}). "
             + (" ".join(notes) if notes else ""),
         )
+    return source_type, raw_items, notes
+
+
+@app.post("/transactions/classify", response_model=TransactionClassifiedResponse)
+async def classify_transaction(
+    payload: TransactionClassifyRequest,
+    db: Session = Depends(get_db),
+):
+    try:
+        today = date.today()
+        settings_row = _get_or_create_settings(db)
+        extracted_date = payload.transaction_date or extract_date_from_text(
+            payload.raw_text, ref_date=today
+        )
+        tx_date = extracted_date or today
+
+        ai_result = await llm_service.classify_transaction(
+            payload.raw_text,
+            ref_date=today,
+            model_override=settings_row.preferred_llm_model,
+        )
+
+        rules = db.query(models.MerchantRule).all()
+        matched_rule = match_saved_merchant_rule(
+            payload.raw_text, ai_result.clean_merchant, rules
+        )
+        if matched_rule:
+            ai_result.clean_merchant = matched_rule.clean_merchant
+            ai_result.category = matched_rule.category
+            ai_result.is_recurring = matched_rule.is_recurring
+
+        ai_result.transaction_date = tx_date
+        amount_val = round(abs(float(ai_result.amount)), 2)
+
+        existing_sigs = get_existing_signatures(db)
+        sig = _make_tx_signature(tx_date, amount_val, ai_result.clean_merchant)
+        ai_result.is_duplicate = sig in existing_sigs
+
+        new_db_transaction = models.Transaction(
+            date=tx_date,
+            raw_text=payload.raw_text,
+            clean_merchant=ai_result.clean_merchant,
+            amount=amount_val,
+            category=ai_result.category,
+            is_recurring=ai_result.is_recurring,
+        )
+
+        db.add(new_db_transaction)
+        # Idée #2 : Décrémenter automatiquement le solde bancaire courant
+        settings_row.current_bank_balance = round(
+            settings_row.current_bank_balance - amount_val, 2
+        )
+        db.commit()
+        db.refresh(new_db_transaction)
+
+        ai_result.id = new_db_transaction.id
+        ai_result.new_bank_balance = settings_row.current_bank_balance
+        return ai_result
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"LLM or DB error: {str(e)}")
+
+
+@app.post("/transactions/ingest/preview", response_model=IngestionPreviewResponse)
+async def preview_transaction_file(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+):
+    """
+    Idées #1 et #3 : Analyse un fichier CSV, PDF ou Capture d'écran, détecte les doublons
+    et renvoie la liste des transactions pour validation avant enregistrement.
+    """
+    settings_row = _get_or_create_settings(db)
+    today = date.today()
+    source_type, raw_items, notes = await _extract_raw_items_from_upload(
+        file, settings_row, today
+    )
+
+    preview_items = await ingestion_service.prepare_preview_items(
+        raw_items=raw_items,
+        db=db,
+        ref_date=today,
+        llm_model=settings_row.preferred_llm_model,
+    )
+    dup_count = sum(1 for item in preview_items if item.is_duplicate)
+
+    return IngestionPreviewResponse(
+        source_type=source_type,
+        items=preview_items,
+        duplicate_count=dup_count,
+        notes=notes,
+    )
+
+
+@app.post("/transactions/ingest/confirm", response_model=BulkIngestionResponse)
+def confirm_preview_transactions(
+    payload: IngestionConfirmRequest,
+    db: Session = Depends(get_db),
+):
+    """
+    Enregistre uniquement les transactions validées par l'utilisateur depuis la modale
+    de prévisualisation et met à jour automatiquement le solde bancaire.
+    """
+    settings_row = _get_or_create_settings(db)
+    saved_txs: List[models.Transaction] = []
+    total_deducted = 0.0
+
+    for item in payload.items:
+        amt = round(abs(float(item.amount)), 2)
+        db_tx = models.Transaction(
+            date=item.date,
+            raw_text=item.raw_text,
+            clean_merchant=item.clean_merchant.strip() or "Inconnu",
+            amount=amt,
+            category=item.category,
+            is_recurring=item.is_recurring,
+        )
+        db.add(db_tx)
+        saved_txs.append(db_tx)
+        total_deducted += amt
+
+    if saved_txs:
+        settings_row.current_bank_balance = round(
+            settings_row.current_bank_balance - total_deducted, 2
+        )
+        db.commit()
+        for tx in saved_txs:
+            db.refresh(tx)
+
+    return BulkIngestionResponse(
+        source_type=payload.source_type,
+        imported_count=len(saved_txs),
+        skipped_count=0,
+        transactions=saved_txs,
+        new_bank_balance=settings_row.current_bank_balance,
+        notes=["Import validé et solde bancaire mis à jour"],
+    )
+
+
+@app.post("/transactions/ingest/file", response_model=BulkIngestionResponse)
+async def ingest_transaction_file(
+    file: UploadFile = File(...),
+    skip_duplicates: bool = Query(default=True),
+    db: Session = Depends(get_db),
+):
+    """
+    Import direct (avec déduplication automatique par défaut et décrémentation du solde).
+    """
+    settings_row = _get_or_create_settings(db)
+    today = date.today()
+    source_type, raw_items, notes = await _extract_raw_items_from_upload(
+        file, settings_row, today
+    )
 
     saved_txs, skipped = await ingestion_service.resolve_and_save_items(
         raw_items=raw_items,
         db=db,
         ref_date=today,
         llm_model=settings_row.preferred_llm_model,
+        skip_duplicates=skip_duplicates,
     )
+
+    if saved_txs:
+        total_deducted = sum(float(tx.amount) for tx in saved_txs)
+        settings_row.current_bank_balance = round(
+            settings_row.current_bank_balance - total_deducted, 2
+        )
+        db.commit()
 
     return BulkIngestionResponse(
         source_type=source_type,
         imported_count=len(saved_txs),
         skipped_count=skipped,
         transactions=saved_txs,
+        new_bank_balance=settings_row.current_bank_balance,
         notes=notes,
     )
 
@@ -545,10 +914,17 @@ def update_transaction(
     if not tx:
         raise HTTPException(status_code=404, detail="Transaction introuvable")
 
+    settings_row = _get_or_create_settings(db)
+
     if payload.clean_merchant is not None:
         tx.clean_merchant = payload.clean_merchant.strip()
     if payload.amount is not None:
-        tx.amount = abs(float(payload.amount))
+        old_amt = float(tx.amount)
+        new_amt = round(abs(float(payload.amount)), 2)
+        tx.amount = new_amt
+        settings_row.current_bank_balance = round(
+            settings_row.current_bank_balance + (old_amt - new_amt), 2
+        )
     if payload.category is not None:
         tx.category = payload.category
     if payload.is_recurring is not None:
@@ -586,6 +962,15 @@ def delete_transaction(tx_id: int, db: Session = Depends(get_db)):
     tx = db.query(models.Transaction).filter(models.Transaction.id == tx_id).first()
     if not tx:
         raise HTTPException(status_code=404, detail="Transaction introuvable")
+
+    settings_row = _get_or_create_settings(db)
+    settings_row.current_bank_balance = round(
+        settings_row.current_bank_balance + float(tx.amount), 2
+    )
     db.delete(tx)
     db.commit()
-    return {"status": "deleted", "id": tx_id}
+    return {
+        "status": "deleted",
+        "id": tx_id,
+        "new_bank_balance": settings_row.current_bank_balance,
+    }

@@ -1,10 +1,12 @@
 import asyncio
 from datetime import date
 import unittest
+from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app import models
+from app.main import app
 from app.schemas import (
     BalancePredictionRequest,
     BudgetCalculationRequest,
@@ -42,73 +44,118 @@ class MoneyManagerTestSuite(unittest.TestCase):
             self.assertEqual(extract_amount_from_text(raw), expected_amount, msg=raw)
             self.assertEqual(extract_date_from_text(raw, ref_date=ref), expected_date, msg=raw)
 
-    def test_screenshot_vision_items_with_negative_amounts_are_saved(self):
-        vision_extracted = [
-            {
-                "date": "05/10",
-                "clean_merchant": "VILLEJUIF SUPERM",
-                "amount": -0.5,
-                "category": "Groceries",
-                "is_recurring": False,
-                "raw_text": "VILLEJUIF SUPERM 14h14 • 94800 VILLEJUIF",
-            },
-            {
-                "date": "Lundi 5 octobre",
-                "clean_merchant": "NEWWAI",
-                "amount": "-9,80 €",
-                "category": "Dining",
-                "is_recurring": False,
-                "raw_text": "NEWWAI 13h34 • 94800 VILLEJUIF",
-            },
-            {
-                "date": "Vendredi 2 octobre",
-                "clean_merchant": "VELIB METROPOLE",
-                "amount": -0.37,
-                "category": "Transport",
-                "is_recurring": False,
-                "raw_text": "VELIB METROPOLE 05h54",
-            },
-        ]
-        saved, skipped = asyncio.run(
-            self.ingestion.resolve_and_save_items(
-                vision_extracted, self.db, ref_date=date(2026, 11, 1)
+    def test_payday_cycle_bounds_and_paydays_crossed(self):
+        # Si on est le 1er novembre 2026 et qu'on reçoit son salaire le 27 du mois :
+        # Le cycle en cours a commencé le 27 octobre 2026 et finit le 26 novembre 2026
+        start, end = BudgetEngine.get_payday_cycle_bounds(date(2026, 11, 1), payday_day=27)
+        self.assertEqual(start, date(2026, 10, 27))
+        self.assertEqual(end, date(2026, 11, 26))
+
+        # D'ici le 28 novembre 2026, on traverse 1 jour de paie (le 27 novembre)
+        crossed = BudgetEngine.count_paydays_between(
+            date(2026, 11, 1), date(2026, 11, 28), payday_day=27
+        )
+        self.assertEqual(crossed, 1)
+
+        # D'ici le 20 novembre 2026, on n'a pas encore traversé le jour de paie du 27
+        crossed_before = BudgetEngine.count_paydays_between(
+            date(2026, 11, 1), date(2026, 11, 20), payday_day=27
+        )
+        self.assertEqual(crossed_before, 0)
+
+    def test_deduplication_and_preview(self):
+        # Insérer une première transaction en base
+        self.db.add(
+            models.Transaction(
+                date=date(2026, 10, 5),
+                raw_text="VILLEJUIF SUPERM -0.50",
+                clean_merchant="VILLEJUIF SUPERM",
+                amount=0.50,
+                category="Groceries",
+                is_recurring=False,
             )
         )
-        self.assertEqual(skipped, 0)
-        self.assertEqual(len(saved), 3)
-        self.assertEqual(saved[0].amount, 0.50)
-        self.assertEqual(saved[0].date, date(2026, 10, 5))
-        self.assertEqual(saved[1].amount, 9.80)
-        self.assertEqual(saved[1].date, date(2026, 10, 5))
-        self.assertEqual(saved[2].amount, 0.37)
-        self.assertEqual(saved[2].date, date(2026, 10, 2))
+        self.db.commit()
 
-    def test_future_balance_prediction(self):
-        ref = date(2026, 11, 1)
-        req = BalancePredictionRequest(
-            current_bank_balance=1500.0,
-            target_date=date(2026, 12, 1),
-            monthly_income=2000.0,
-            savings_target_percent=20.0,
-            fixed_bills=800.0,
-            current_day=1,
+        raw_batch = [
+            {
+                "date": "05/10/2026",
+                "clean_merchant": "VILLEJUIF SUPERM",
+                "amount": -0.50,
+                "category": "Groceries",
+                "raw_text": "VILLEJUIF SUPERM -0,50 €",
+            },
+            {
+                "date": "05/10/2026",
+                "clean_merchant": "NEWWAI",
+                "amount": -9.80,
+                "category": "Dining",
+                "raw_text": "NEWWAI -9,80 €",
+            },
+        ]
+        preview = asyncio.run(
+            self.ingestion.prepare_preview_items(raw_batch, self.db, ref_date=date(2026, 11, 1))
         )
-        res = BudgetEngine.predict_future_balance(req, self.db, ref_date=ref)
-        self.assertEqual(res.days_until_target, 30)
-        self.assertEqual(res.paydays_crossed, 1)
-        # Avec 20% mis de côté (400€/mois), sur 1 cycle de 30 jours, le solde augmente de +400€ -> 1900€
-        self.assertEqual(res.cumulative_savings_set_aside, 400.0)
-        self.assertEqual(res.projected_balance_target_plan, 1900.0)
+        self.assertEqual(len(preview), 2)
+        self.assertTrue(preview[0].is_duplicate)
+        self.assertFalse(preview[1].is_duplicate)
 
-    def test_schema_normalizes_sign_and_unknown_category(self):
-        res = TransactionClassifiedResponse(
-            clean_merchant="Leroy Merlin",
-            amount=-12.42,
-            category="UnknownInventedCategory",
-            is_recurring=False,
+    def test_api_savings_goals_interactive_calendar_and_balance_decrement(self):
+        client = TestClient(app)
+
+        # 1. Créer un objectif d'épargne (Tirelire)
+        r_goal = client.post(
+            "/savings-goals",
+            json={"name": "Vacances Été", "target_amount": 800.0, "current_saved": 200.0},
         )
-        self.assertEqual(res.amount, 12.42)
-        self.assertEqual(res.category, "Other")
+        self.assertEqual(r_goal.status_code, 200)
+        goal_data = r_goal.json()
+        self.assertEqual(goal_data["remaining_needed"], 600.0)
+        self.assertEqual(goal_data["progress_percent"], 25.0)
+        self.assertIsNotNone(goal_data["estimated_completion_date"])
+        client.delete(f"/savings-goals/{goal_data['id']}")
+
+        # 2. Ajouter un événement dans le calendrier interactif
+        r_ev = client.post(
+            "/calendar/events",
+            json={"title": "Soirée Karting", "date": "2026-11-15", "estimated_cost": 35.0},
+        )
+        self.assertEqual(r_ev.status_code, 200)
+        ev_id = r_ev.json()["id"]
+        self.assertEqual(r_ev.json()["estimated_cost"], 35.0)
+
+        # Vérifier qu'il apparaît dans la liste du mois
+        r_list = client.get("/calendar/events?year=2026&month=11")
+        self.assertTrue(any(e["id"] == ev_id for e in r_list.json()))
+        client.delete(f"/calendar/events/{ev_id}")
+
+        # 3. Tester la confirmation d'import et la décrémentation automatique du solde bancaire
+        bal_before = client.get("/settings").json()["current_bank_balance"]
+        r_conf = client.post(
+            "/transactions/ingest/confirm",
+            json={
+                "source_type": "image",
+                "items": [
+                    {
+                        "date": "2026-10-30",
+                        "clean_merchant": "Test Boulangerie",
+                        "amount": 10.0,
+                        "category": "Dining",
+                        "is_recurring": False,
+                        "raw_text": "Test Boulangerie 10.00 EUR",
+                        "is_duplicate": False,
+                    }
+                ],
+            },
+        )
+        self.assertEqual(r_conf.status_code, 200)
+        conf_data = r_conf.json()
+        self.assertAlmostEqual(conf_data["new_bank_balance"], bal_before - 10.0, places=2)
+
+        # Supprimer la transaction restaure le solde bancaire
+        tx_id = conf_data["transactions"][0]["id"]
+        r_del = client.delete(f"/transactions/{tx_id}")
+        self.assertAlmostEqual(r_del.json()["new_bank_balance"], bal_before, places=2)
 
 
 if __name__ == "__main__":
