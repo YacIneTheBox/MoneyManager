@@ -1,74 +1,97 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="fr">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Dynamic Budget Engine</title>
     <script src="https://cdn.tailwindcss.com"></script>
 </head>
-<body class="bg-gray-900 text-gray-100 p-8 font-sans selection:bg-blue-500">
+<body class="bg-gray-900 text-gray-100 p-6 md:p-8 font-sans selection:bg-blue-500">
 
-    <div class="max-w-5xl mx-auto space-y-8">
+    <div class="max-w-6xl mx-auto space-y-8">
         <!-- Header -->
-        <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-2">
+        <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-3 border-b border-gray-800 pb-4">
             <div>
                 <h1 class="text-3xl font-bold text-blue-400">AI Cashflow Routing</h1>
-                <p class="text-gray-400">Local LLM & Calendar-Aware Budgeting</p>
+                <p class="text-gray-400 text-sm">Local LLM, Vision OCR, CSV/PDF Ingestion & Saved Preferences</p>
             </div>
-            <div id="sync-banner" class="hidden text-sm px-4 py-2 rounded border"></div>
+            <div class="flex items-center gap-3">
+                <span id="prefs-saved-badge" class="text-xs px-3 py-1.5 rounded-full bg-gray-800 text-gray-400 border border-gray-700">
+                    ✓ Préférences synchronisées
+                </span>
+                <div id="sync-banner" class="hidden text-sm px-4 py-1.5 rounded border"></div>
+            </div>
         </div>
 
+        <!-- Top Grid: Baseline + Live Limits -->
         <div class="grid grid-cols-1 md:grid-cols-2 gap-8">
 
-            <!-- Baseline Parameters Form -->
+            <!-- Baseline Parameters Form (Auto-saved) -->
             <div class="bg-gray-800 p-6 rounded-lg shadow-lg border border-gray-700">
-                <h2 class="text-xl font-semibold mb-4">Month Baseline</h2>
+                <div class="flex items-center justify-between mb-4">
+                    <h2 class="text-xl font-semibold">Paramètres Mensuels</h2>
+                    <span class="text-xs text-blue-400 bg-blue-950/60 border border-blue-800 px-2.5 py-1 rounded">Sauvegarde auto</span>
+                </div>
                 <div class="space-y-4">
-                    <div>
-                        <label class="block text-sm text-gray-400">Monthly Income (€)</label>
-                        <input type="number" id="income" value="2000" min="1" step="10" class="w-full bg-gray-700 rounded p-2 mt-1 text-white border border-gray-600 focus:border-blue-500 outline-none">
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div>
+                            <label class="block text-sm text-gray-400">Revenu Mensuel (€)</label>
+                            <input type="number" id="income" value="2000" min="1" step="10" onchange="onPreferenceFieldChange()" class="w-full bg-gray-700 rounded p-2 mt-1 text-white border border-gray-600 focus:border-blue-500 outline-none">
+                        </div>
+                        <div>
+                            <label class="block text-sm text-gray-400">Objectif Épargne (%)</label>
+                            <input type="number" id="savings" value="20" min="0" max="100" step="1" onchange="onPreferenceFieldChange()" class="w-full bg-gray-700 rounded p-2 mt-1 text-white border border-gray-600 focus:border-blue-500 outline-none">
+                        </div>
                     </div>
-                    <div>
-                        <label class="block text-sm text-gray-400">Savings Target (%)</label>
-                        <input type="number" id="savings" value="20" min="0" max="100" step="1" class="w-full bg-gray-700 rounded p-2 mt-1 text-white border border-gray-600 focus:border-blue-500 outline-none">
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div>
+                            <label class="block text-sm text-gray-400">Charges Fixes Totales (€)</label>
+                            <input type="number" id="fixed" value="800" min="0" step="10" onchange="onPreferenceFieldChange()" class="w-full bg-gray-700 rounded p-2 mt-1 text-white border border-gray-600 focus:border-blue-500 outline-none">
+                        </div>
+                        <div>
+                            <label class="block text-sm text-gray-400">Jour du Mois</label>
+                            <input type="number" id="day" value="1" min="1" max="31" onchange="syncBudget()" class="w-full bg-gray-700 rounded p-2 mt-1 text-white border border-gray-600 focus:border-blue-500 outline-none">
+                        </div>
                     </div>
-                    <div>
-                        <label class="block text-sm text-gray-400">Fixed Bills (€)</label>
-                        <input type="number" id="fixed" value="800" min="0" step="10" class="w-full bg-gray-700 rounded p-2 mt-1 text-white border border-gray-600 focus:border-blue-500 outline-none">
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1 border-t border-gray-700/70">
+                        <div>
+                            <label class="block text-xs text-gray-400">Modèle LLM Texte (Ollama)</label>
+                            <input type="text" id="llm-model" value="gemma2:2b" onchange="onPreferenceFieldChange()" class="w-full bg-gray-700/80 text-sm rounded p-1.5 mt-1 text-gray-200 border border-gray-600 focus:border-blue-500 outline-none">
+                        </div>
+                        <div>
+                            <label class="block text-xs text-gray-400">Modèle Vision Captures (Ollama)</label>
+                            <input type="text" id="vision-model" value="qwen3.5:9b" onchange="onPreferenceFieldChange()" class="w-full bg-gray-700/80 text-sm rounded p-1.5 mt-1 text-gray-200 border border-gray-600 focus:border-blue-500 outline-none">
+                        </div>
                     </div>
-                    <div>
-                        <label class="block text-sm text-gray-400">Current Day of Month</label>
-                        <input type="number" id="day" value="1" min="1" max="31" class="w-full bg-gray-700 rounded p-2 mt-1 text-white border border-gray-600 focus:border-blue-500 outline-none">
-                    </div>
-                    <button onclick="syncBudget()" class="w-full bg-blue-600 hover:bg-blue-500 text-white font-bold py-2 px-4 rounded transition">
-                        Calculate & Sync Calendar
+                    <button onclick="syncBudget()" class="w-full bg-blue-600 hover:bg-blue-500 text-white font-bold py-2.5 px-4 rounded transition">
+                        Calculer & Synchroniser le Calendrier
                     </button>
                 </div>
             </div>
 
             <!-- Output Dashboard -->
             <div class="bg-gray-800 p-6 rounded-lg shadow-lg border border-gray-700 flex flex-col justify-center">
-                <h2 class="text-xl font-semibold mb-4 text-green-400">Live Limits</h2>
+                <h2 class="text-xl font-semibold mb-4 text-green-400">Limites en Temps Réel</h2>
                 <div class="space-y-6">
                     <div>
-                        <p class="text-sm text-gray-400">Daily Liquid Limit</p>
-                        <p id="daily-limit" class="text-5xl font-bold">€0.00</p>
+                        <p class="text-sm text-gray-400">Budget Journalier Disponible (Daily Liquid Limit)</p>
+                        <p id="daily-limit" class="text-5xl font-bold mt-1">€0.00</p>
                     </div>
                     <div class="grid grid-cols-2 gap-4">
                         <div class="bg-gray-700 p-3 rounded">
-                            <p class="text-xs text-gray-400">Remaining Pool</p>
+                            <p class="text-xs text-gray-400">Reste à vivre (Pool)</p>
                             <p id="rem-pool" class="text-lg font-mono">€0.00</p>
                         </div>
                         <div class="bg-gray-700 p-3 rounded">
-                            <p class="text-xs text-gray-400">Calendar Reserves</p>
-                            <p id="cal-reserves" class="text-lg font-mono">€0.00</p>
+                            <p class="text-xs text-gray-400">Réserves Calendrier</p>
+                            <p id="cal-reserves" class="text-lg font-mono text-purple-300">€0.00</p>
                         </div>
                         <div class="bg-gray-700 p-3 rounded">
-                            <p class="text-xs text-gray-400">Already Spent (DB)</p>
+                            <p class="text-xs text-gray-400">Déjà Dépensé ce mois (DB)</p>
                             <p id="db-spent" class="text-lg font-mono text-red-400">€0.00</p>
                         </div>
                         <div class="bg-gray-700 p-3 rounded">
-                            <p class="text-xs text-gray-400">Locked Savings</p>
+                            <p class="text-xs text-gray-400">Épargne Verrouillée</p>
                             <p id="locked-sav" class="text-lg font-mono text-blue-400">€0.00</p>
                         </div>
                     </div>
@@ -76,35 +99,112 @@
             </div>
         </div>
 
-        <!-- Transaction Input -->
-        <div class="bg-gray-800 p-6 rounded-lg shadow-lg border border-gray-700">
-            <h2 class="text-xl font-semibold mb-2">Log New Transaction</h2>
-            <div class="flex flex-col md:flex-row gap-4">
-                <input type="text" id="tx-input" placeholder="e.g., CB 26/10 DECATHLON PARIS - 120.50 EUR" class="flex-1 bg-gray-700 rounded p-2 text-white border border-gray-600 focus:border-blue-500 outline-none">
-                <input type="date" id="tx-date" title="Optional date override (auto-extracted from text if omitted)" class="bg-gray-700 rounded p-2 text-white border border-gray-600 focus:border-blue-500 outline-none">
-                <button onclick="logTransaction()" class="bg-green-600 hover:bg-green-500 text-white font-bold py-2 px-6 rounded transition">
-                    Classify via LLM
-                </button>
+        <!-- Multi-Channel Transaction Ingestion Hub -->
+        <div class="bg-gray-800 p-6 rounded-lg shadow-lg border border-gray-700 space-y-5">
+            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                <div>
+                    <h2 class="text-xl font-semibold text-green-400">Ajouter / Importer des Transactions</h2>
+                    <p class="text-xs text-gray-400">Saisie texte, export bancaire CSV, relevé PDF, ou Capture d'écran (Glisser-déposer ou <kbd class="px-1.5 py-0.5 bg-gray-700 rounded border border-gray-600 text-gray-200">Ctrl+V</kbd>)</p>
+                </div>
             </div>
-            <p id="tx-status" class="text-sm text-gray-400 mt-2 min-h-[1.25rem]"></p>
+
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <!-- 1. Manual / Quick Text Input -->
+                <div class="bg-gray-900/60 p-4 rounded-lg border border-gray-700 flex flex-col justify-between space-y-3">
+                    <div>
+                        <h3 class="text-sm font-semibold text-gray-200 mb-2">1. Saisie Rapide (Texte brut ou libellé CB)</h3>
+                        <div class="flex flex-col sm:flex-row gap-2">
+                            <input type="text" id="tx-input" placeholder="ex: CB 26/10 DECATHLON PARIS - 120.50 EUR" class="flex-1 bg-gray-800 rounded p-2 text-sm text-white border border-gray-600 focus:border-blue-500 outline-none">
+                            <input type="date" id="tx-date" title="Date optionnelle (extraite automatiquement du texte sinon)" class="bg-gray-800 rounded p-2 text-sm text-white border border-gray-600 focus:border-blue-500 outline-none">
+                        </div>
+                    </div>
+                    <button onclick="logTransaction()" class="w-full bg-green-600 hover:bg-green-500 text-white font-semibold py-2 px-4 rounded transition text-sm">
+                        Analyser & Enregistrer
+                    </button>
+                </div>
+
+                <!-- 2. File & Screenshot Dropzone (CSV, PDF, PNG/JPG/Clipboard) -->
+                <div id="dropzone"
+                     ondragover="handleDragOver(event)"
+                     ondragleave="handleDragLeave(event)"
+                     ondrop="handleFileDrop(event)"
+                     onclick="document.getElementById('file-upload').click()"
+                     class="bg-gray-900/60 p-4 rounded-lg border-2 border-dashed border-gray-600 hover:border-blue-400 cursor-pointer transition flex flex-col items-center justify-center text-center space-y-2 min-h-[120px]">
+                    <input type="file" id="file-upload" accept=".csv,.pdf,image/png,image/jpeg,image/webp" class="hidden" onchange="handleFileSelect(event)">
+                    <div class="text-sm font-semibold text-blue-300">
+                        2. Importer CSV, PDF ou Capture d'écran
+                    </div>
+                    <p class="text-xs text-gray-400">
+                        Cliquez pour choisir un fichier (<strong>.csv</strong>, <strong>.pdf</strong>, <strong>.png</strong>, <strong>.jpg</strong>), glissez-déposez ici, ou faites <kbd class="px-1.5 py-0.5 bg-gray-700 rounded text-gray-200">Ctrl+V</kbd> pour coller une capture d'écran !
+                    </p>
+                </div>
+            </div>
+
+            <p id="tx-status" class="text-sm text-gray-400 min-h-[1.25rem]"></p>
+        </div>
+
+        <!-- Saved Preferences Manager: Fixed Bills & Merchant Rules -->
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-8">
+            <!-- Detailed Fixed Bills -->
+            <div class="bg-gray-800 p-6 rounded-lg shadow-lg border border-gray-700 space-y-4">
+                <div>
+                    <h2 class="text-lg font-semibold text-amber-400">Mes Charges Fixes Mémorisées</h2>
+                    <p class="text-xs text-gray-400">Ajoutez vos charges mensuelles une seule fois : leur somme met à jour automatiquement "Charges Fixes Totales".</p>
+                </div>
+                <div class="flex flex-wrap gap-2">
+                    <input type="text" id="bill-name" placeholder="Ex: Loyer, Internet, Salle de sport..." class="flex-1 min-w-[140px] bg-gray-700 rounded p-2 text-sm text-white border border-gray-600 outline-none">
+                    <input type="number" id="bill-amount" placeholder="Montant €" min="0" step="1" class="w-28 bg-gray-700 rounded p-2 text-sm text-white border border-gray-600 outline-none">
+                    <button onclick="addFixedBill()" class="bg-amber-600 hover:bg-amber-500 text-white text-sm font-semibold px-4 py-2 rounded transition">
+                        + Ajouter
+                    </button>
+                </div>
+                <div id="fixed-bills-list" class="space-y-2 max-h-56 overflow-y-auto pr-1"></div>
+            </div>
+
+            <!-- Saved Merchant Rules -->
+            <div class="bg-gray-800 p-6 rounded-lg shadow-lg border border-gray-700 space-y-4">
+                <div>
+                    <h2 class="text-lg font-semibold text-teal-400">Mes Préférences Commerçants (Auto-apprises)</h2>
+                    <p class="text-xs text-gray-400">Chaque modification dans le tableau ou ajout ci-dessous est mémorisé pour classer vos prochains imports sans répétition.</p>
+                </div>
+                <div class="flex flex-wrap gap-2">
+                    <input type="text" id="rule-key" placeholder="Mot-clé (ex: irigo)" class="flex-1 min-w-[110px] bg-gray-700 rounded p-2 text-sm text-white border border-gray-600 outline-none">
+                    <input type="text" id="rule-merchant" placeholder="Nom propre (ex: Irigo)" class="flex-1 min-w-[110px] bg-gray-700 rounded p-2 text-sm text-white border border-gray-600 outline-none">
+                    <select id="rule-category" class="bg-gray-700 rounded p-2 text-sm text-white border border-gray-600 outline-none">
+                        <option value="Groceries">Groceries</option>
+                        <option value="Dining">Dining</option>
+                        <option value="Transport">Transport</option>
+                        <option value="Shopping">Shopping</option>
+                        <option value="Utilities">Utilities</option>
+                        <option value="Subscriptions">Subscriptions</option>
+                        <option value="Entertainment">Entertainment</option>
+                        <option value="Health">Health</option>
+                        <option value="Other">Other</option>
+                    </select>
+                    <button onclick="addMerchantRule()" class="bg-teal-600 hover:bg-teal-500 text-white text-sm font-semibold px-4 py-2 rounded transition">
+                        + Règle
+                    </button>
+                </div>
+                <div id="merchant-rules-list" class="space-y-2 max-h-56 overflow-y-auto pr-1"></div>
+            </div>
         </div>
 
         <!-- Upcoming Calendar Events & Transactions History -->
         <div class="grid grid-cols-1 lg:grid-cols-3 gap-8">
             <!-- Upcoming Events -->
             <div class="bg-gray-800 p-6 rounded-lg shadow-lg border border-gray-700">
-                <h2 class="text-xl font-semibold mb-3 text-purple-400">Upcoming Calendar Events</h2>
+                <h2 class="text-xl font-semibold mb-3 text-purple-400">Événements Calendrier</h2>
                 <div id="events-list" class="space-y-3 text-sm text-gray-300">
-                    <p class="text-gray-500 italic">Click "Calculate & Sync Calendar" to load events.</p>
+                    <p class="text-gray-500 italic">Chargement des événements...</p>
                 </div>
             </div>
 
             <!-- Transactions Table -->
             <div class="lg:col-span-2 bg-gray-800 p-6 rounded-lg shadow-lg border border-gray-700">
                 <div class="flex items-center justify-between mb-3">
-                    <h2 class="text-xl font-semibold text-blue-300">Recorded Transactions</h2>
+                    <h2 class="text-xl font-semibold text-blue-300">Historique des Transactions</h2>
                     <button onclick="loadTransactions()" class="text-xs bg-gray-700 hover:bg-gray-600 px-3 py-1 rounded text-gray-300">
-                        Refresh
+                        Actualiser
                     </button>
                 </div>
                 <div class="overflow-x-auto">
@@ -112,10 +212,10 @@
                         <thead class="text-xs uppercase text-gray-400 border-b border-gray-700">
                             <tr>
                                 <th class="py-2 pr-2">Date</th>
-                                <th class="py-2 px-2">Merchant</th>
-                                <th class="py-2 px-2">Category</th>
-                                <th class="py-2 px-2">Amount</th>
-                                <th class="py-2 px-2 text-center" title="Excluded from variable liquid spending">Fixed/Rec.</th>
+                                <th class="py-2 px-2">Commerçant</th>
+                                <th class="py-2 px-2">Catégorie</th>
+                                <th class="py-2 px-2">Montant</th>
+                                <th class="py-2 px-2 text-center" title="Exclu des dépenses variables quotidiennes">Fixe/Réc.</th>
                                 <th class="py-2 pl-2 text-right">Action</th>
                             </tr>
                         </thead>
@@ -145,11 +245,11 @@
         ];
 
         function formatApiError(errorData, status) {
-            if (!errorData) return `HTTP error! status: ${status}`;
+            if (!errorData) return `Erreur HTTP ${status}`;
             if (typeof errorData.detail === "string") return errorData.detail;
             if (Array.isArray(errorData.detail)) {
                 return errorData.detail
-                    .map(err => `${(err.loc || []).slice(-1)[0] || "field"}: ${err.msg}`)
+                    .map(err => `${(err.loc || []).slice(-1)[0] || "champ"}: ${err.msg}`)
                     .join(", ");
             }
             return JSON.stringify(errorData.detail || errorData);
@@ -159,36 +259,345 @@
             const banner = document.getElementById("sync-banner");
             banner.innerText = message;
             banner.className = isError
-                ? "text-sm px-4 py-2 rounded border bg-red-900/40 border-red-600 text-red-300"
-                : "text-sm px-4 py-2 rounded border bg-green-900/40 border-green-600 text-green-300";
+                ? "text-sm px-4 py-1.5 rounded border bg-red-900/40 border-red-600 text-red-300"
+                : "text-sm px-4 py-1.5 rounded border bg-green-900/40 border-green-600 text-green-300";
+        }
+
+        function flashSavedBadge(text = "✓ Préférences sauvegardées") {
+            const badge = document.getElementById("prefs-saved-badge");
+            badge.innerText = text;
+            badge.className = "text-xs px-3 py-1.5 rounded-full bg-green-950 text-green-300 border border-green-700 transition";
+            setTimeout(() => {
+                badge.className = "text-xs px-3 py-1.5 rounded-full bg-gray-800 text-gray-400 border border-gray-700 transition";
+            }, 2500);
         }
 
         window.addEventListener("DOMContentLoaded", async () => {
             const today = new Date();
             document.getElementById("day").value = today.getDate();
             await loadSettings();
-            await syncBudget();
-            await loadTransactions();
+            await Promise.all([
+                loadFixedBills(),
+                loadMerchantRules(),
+                syncBudget(),
+                loadTransactions()
+            ]);
+        });
+
+        // Support Ctrl+V (Presse-papiers) pour coller directement une capture d'écran !
+        window.addEventListener("paste", async (event) => {
+            const items = (event.clipboardData || event.originalEvent?.clipboardData)?.items;
+            if (!items) return;
+            for (const item of items) {
+                if (item.type.indexOf("image") === 0) {
+                    event.preventDefault();
+                    const blob = item.getAsFile();
+                    if (blob) {
+                        const file = new File([blob], "capture_ecran.png", { type: blob.type || "image/png" });
+                        await uploadIngestionFile(file);
+                    }
+                    return;
+                }
+            }
         });
 
         async function loadSettings() {
             try {
                 const res = await fetch(`${API_BASE}/settings`);
                 if (res.ok) {
-                    const settings = await res.json();
-                    document.getElementById("income").value = settings.monthly_income;
-                    document.getElementById("savings").value = settings.savings_target_percent;
-                    document.getElementById("fixed").value = settings.fixed_bills;
+                    const s = await res.json();
+                    document.getElementById("income").value = s.monthly_income;
+                    document.getElementById("savings").value = s.savings_target_percent;
+                    document.getElementById("fixed").value = s.fixed_bills;
+                    document.getElementById("llm-model").value = s.preferred_llm_model || "gemma2:2b";
+                    document.getElementById("vision-model").value = s.preferred_vision_model || "qwen3.5:9b";
                 }
             } catch (e) {
-                console.warn("Could not load saved settings:", e);
+                console.warn("Could not load settings:", e);
             }
         }
 
+        async function onPreferenceFieldChange() {
+            const payload = {
+                monthly_income: parseFloat(document.getElementById("income").value || "2000"),
+                savings_target_percent: parseFloat(document.getElementById("savings").value || "20"),
+                fixed_bills: parseFloat(document.getElementById("fixed").value || "0"),
+                preferred_llm_model: document.getElementById("llm-model").value.trim() || "gemma2:2b",
+                preferred_vision_model: document.getElementById("vision-model").value.trim() || "qwen3.5:9b"
+            };
+            try {
+                const res = await fetch(`${API_BASE}/settings`, {
+                    method: "PUT",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(payload)
+                });
+                if (res.ok) {
+                    flashSavedBadge("✓ Préférences enregistrées automatiquement");
+                    await syncBudget();
+                }
+            } catch (e) {
+                console.error("Failed to save settings:", e);
+            }
+        }
+
+        // ====================================================================
+        // CHARGES FIXES MÉMORISÉES
+        // ====================================================================
+        async function loadFixedBills() {
+            const container = document.getElementById("fixed-bills-list");
+            try {
+                const res = await fetch(`${API_BASE}/fixed-bills`);
+                if (!res.ok) return;
+                const bills = await res.json();
+                container.innerHTML = "";
+
+                if (bills.length === 0) {
+                    container.innerHTML = `<p class="text-xs text-gray-500 italic">Aucune charge détaillée enregistrée (le montant global ci-dessus est utilisé).</p>`;
+                    return;
+                }
+
+                bills.forEach(bill => {
+                    const row = document.createElement("div");
+                    row.className = "flex items-center justify-between bg-gray-700/60 px-3 py-2 rounded border border-gray-600 text-sm";
+
+                    const left = document.createElement("div");
+                    left.className = "flex items-center gap-2";
+                    const cb = document.createElement("input");
+                    cb.type = "checkbox";
+                    cb.checked = bill.is_active;
+                    cb.onchange = () => toggleFixedBill(bill.id, cb.checked);
+
+                    const nameSpan = document.createElement("span");
+                    nameSpan.className = bill.is_active ? "text-white font-medium" : "text-gray-500 line-through";
+                    nameSpan.textContent = bill.name;
+
+                    left.appendChild(cb);
+                    left.appendChild(nameSpan);
+
+                    const right = document.createElement("div");
+                    right.className = "flex items-center gap-3";
+                    const amtSpan = document.createElement("span");
+                    amtSpan.className = "font-mono text-amber-300";
+                    amtSpan.textContent = `€${Number(bill.amount).toFixed(2)}`;
+
+                    const delBtn = document.createElement("button");
+                    delBtn.className = "text-xs text-red-400 hover:text-red-300";
+                    delBtn.textContent = "✕";
+                    delBtn.onclick = () => deleteFixedBill(bill.id);
+
+                    right.appendChild(amtSpan);
+                    right.appendChild(delBtn);
+
+                    row.appendChild(left);
+                    row.appendChild(right);
+                    container.appendChild(row);
+                });
+            } catch (e) {
+                console.error("Error loading fixed bills:", e);
+            }
+        }
+
+        async function addFixedBill() {
+            const nameEl = document.getElementById("bill-name");
+            const amtEl = document.getElementById("bill-amount");
+            const name = nameEl.value.trim();
+            const amount = parseFloat(amtEl.value);
+            if (!name || isNaN(amount) || amount < 0) return;
+
+            try {
+                const res = await fetch(`${API_BASE}/fixed-bills`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ name, amount, category: "Utilities", is_active: true })
+                });
+                if (res.ok) {
+                    nameEl.value = "";
+                    amtEl.value = "";
+                    await loadSettings();
+                    await loadFixedBills();
+                    await syncBudget();
+                    flashSavedBadge("✓ Charge fixe mémorisée");
+                }
+            } catch (e) {
+                console.error("Failed to add fixed bill:", e);
+            }
+        }
+
+        async function toggleFixedBill(id, isActive) {
+            await fetch(`${API_BASE}/fixed-bills/${id}`, {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ is_active: isActive })
+            });
+            await loadSettings();
+            await loadFixedBills();
+            await syncBudget();
+            flashSavedBadge("✓ Charges fixes mises à jour");
+        }
+
+        async function deleteFixedBill(id) {
+            await fetch(`${API_BASE}/fixed-bills/${id}`, { method: "DELETE" });
+            await loadSettings();
+            await loadFixedBills();
+            await syncBudget();
+            flashSavedBadge("✓ Charge fixe supprimée");
+        }
+
+        // ====================================================================
+        // RÈGLES COMMERÇANTS MÉMORISÉES
+        // ====================================================================
+        async function loadMerchantRules() {
+            const container = document.getElementById("merchant-rules-list");
+            try {
+                const res = await fetch(`${API_BASE}/merchant-rules`);
+                if (!res.ok) return;
+                const rules = await res.json();
+                container.innerHTML = "";
+
+                if (rules.length === 0) {
+                    container.innerHTML = `<p class="text-xs text-gray-500 italic">Aucune règle personnalisée. Modifiez la catégorie d'une transaction ou ajoutez-en une ci-dessus.</p>`;
+                    return;
+                }
+
+                rules.forEach(rule => {
+                    const row = document.createElement("div");
+                    row.className = "flex items-center justify-between bg-gray-700/60 px-3 py-1.5 rounded border border-gray-600 text-xs";
+
+                    const info = document.createElement("div");
+                    info.className = "flex items-center gap-2";
+                    const keyBadge = document.createElement("span");
+                    keyBadge.className = "font-mono bg-gray-800 px-1.5 py-0.5 rounded text-gray-300";
+                    keyBadge.textContent = rule.merchant_key;
+
+                    const arrow = document.createElement("span");
+                    arrow.className = "text-gray-400";
+                    arrow.textContent = "→";
+
+                    const merchSpan = document.createElement("span");
+                    merchSpan.className = "text-white font-semibold";
+                    merchSpan.textContent = `${rule.clean_merchant} (${rule.category})`;
+
+                    info.appendChild(keyBadge);
+                    info.appendChild(arrow);
+                    info.appendChild(merchSpan);
+
+                    const delBtn = document.createElement("button");
+                    delBtn.className = "text-red-400 hover:text-red-300 ml-2";
+                    delBtn.textContent = "✕";
+                    delBtn.onclick = () => deleteMerchantRule(rule.id);
+
+                    row.appendChild(info);
+                    row.appendChild(delBtn);
+                    container.appendChild(row);
+                });
+            } catch (e) {
+                console.error("Error loading merchant rules:", e);
+            }
+        }
+
+        async function addMerchantRule() {
+            const keyEl = document.getElementById("rule-key");
+            const merchEl = document.getElementById("rule-merchant");
+            const catEl = document.getElementById("rule-category");
+
+            const merchant_key = keyEl.value.trim();
+            const clean_merchant = merchEl.value.trim() || merchant_key;
+            if (!merchant_key) return;
+
+            const res = await fetch(`${API_BASE}/merchant-rules`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    merchant_key,
+                    clean_merchant,
+                    category: catEl.value,
+                    is_recurring: catEl.value === "Subscriptions"
+                })
+            });
+            if (res.ok) {
+                keyEl.value = "";
+                merchEl.value = "";
+                await loadMerchantRules();
+                flashSavedBadge("✓ Règle commerçant sauvegardée");
+            }
+        }
+
+        async function deleteMerchantRule(id) {
+            await fetch(`${API_BASE}/merchant-rules/${id}`, { method: "DELETE" });
+            await loadMerchantRules();
+            flashSavedBadge("✓ Règle supprimée");
+        }
+
+        // ====================================================================
+        // INGESTION FICHIERS (CSV, PDF, CAPTURE D'ÉCRAN)
+        // ====================================================================
+        function handleDragOver(e) {
+            e.preventDefault();
+            document.getElementById("dropzone").classList.add("border-blue-400", "bg-blue-950/20");
+        }
+
+        function handleDragLeave(e) {
+            e.preventDefault();
+            document.getElementById("dropzone").classList.remove("border-blue-400", "bg-blue-950/20");
+        }
+
+        async function handleFileDrop(e) {
+            e.preventDefault();
+            handleDragLeave(e);
+            const files = e.dataTransfer?.files;
+            if (files && files.length > 0) {
+                await uploadIngestionFile(files[0]);
+            }
+        }
+
+        async function handleFileSelect(e) {
+            const files = e.target.files;
+            if (files && files.length > 0) {
+                await uploadIngestionFile(files[0]);
+                e.target.value = "";
+            }
+        }
+
+        async function uploadIngestionFile(file) {
+            const statusEl = document.getElementById("tx-status");
+            statusEl.innerText = `Analyse de "${file.name}" en cours (extraction & classification)...`;
+            statusEl.className = "text-sm text-yellow-400 min-h-[1.25rem]";
+
+            const formData = new FormData();
+            formData.append("file", file);
+
+            try {
+                const response = await fetch(`${API_BASE}/transactions/ingest/file`, {
+                    method: "POST",
+                    body: formData
+                });
+
+                if (!response.ok) {
+                    const errData = await response.json().catch(() => null);
+                    throw new Error(formatApiError(errData, response.status));
+                }
+
+                const result = await response.json();
+                const notesStr = result.notes && result.notes.length ? ` (${result.notes.join(" ")})` : "";
+                statusEl.innerText = `✓ ${result.imported_count} transaction(s) importée(s) depuis ${result.source_type.toUpperCase()}${notesStr}`;
+                statusEl.className = "text-sm text-green-400 min-h-[1.25rem]";
+
+                await syncBudget();
+                await loadTransactions();
+            } catch (error) {
+                console.error("File ingestion error:", error);
+                statusEl.innerText = `Erreur d'import : ${error.message}`;
+                statusEl.className = "text-sm text-red-400 min-h-[1.25rem]";
+            }
+        }
+
+        // ====================================================================
+        // CALENDRIER & SYNCHRONISATION DU BUDGET
+        // ====================================================================
         function renderEvents(events) {
             const container = document.getElementById("events-list");
             if (!events || events.length === 0) {
-                container.innerHTML = `<p class="text-gray-500 italic">No upcoming events for the rest of this month.</p>`;
+                container.innerHTML = `<p class="text-gray-500 italic">Aucun événement restant ce mois-ci.</p>`;
                 return;
             }
             container.innerHTML = "";
@@ -237,6 +646,7 @@
                     body: JSON.stringify({ title, estimated_cost: Math.max(0, estimatedCost) })
                 });
                 if (res.ok) {
+                    flashSavedBadge("✓ Coût d'événement mémorisé");
                     await syncBudget();
                 }
             } catch (e) {
@@ -280,13 +690,16 @@
                 document.getElementById("cal-reserves").innerText = `€${data.total_event_reserves.toFixed(2)}`;
 
                 renderEvents(data.events_found);
-                showBanner("Budget & calendar synced", false);
+                showBanner("Budget & calendrier à jour", false);
             } catch (error) {
                 console.error("Error syncing budget:", error);
-                showBanner(`Sync error: ${error.message}`, true);
+                showBanner(`Erreur: ${error.message}`, true);
             }
         }
 
+        // ====================================================================
+        // TABLEAU DES TRANSACTIONS
+        // ====================================================================
         async function loadTransactions() {
             const tbody = document.getElementById("tx-table-body");
             try {
@@ -296,7 +709,7 @@
                 tbody.innerHTML = "";
 
                 if (transactions.length === 0) {
-                    tbody.innerHTML = `<tr><td colspan="6" class="py-4 text-center text-gray-500 italic">No transactions recorded yet.</td></tr>`;
+                    tbody.innerHTML = `<tr><td colspan="6" class="py-4 text-center text-gray-500 italic">Aucune transaction enregistrée.</td></tr>`;
                     return;
                 }
 
@@ -342,7 +755,7 @@
                     tdAction.className = "py-2 pl-2 text-right";
                     const delBtn = document.createElement("button");
                     delBtn.className = "text-xs text-red-400 hover:text-red-300 px-2 py-1";
-                    delBtn.textContent = "Delete";
+                    delBtn.textContent = "Suppr.";
                     delBtn.onclick = () => deleteTransaction(tx.id);
                     tdAction.appendChild(delBtn);
 
@@ -367,8 +780,8 @@
                     body: JSON.stringify(updates)
                 });
                 if (res.ok) {
-                    await syncBudget();
-                    await loadTransactions();
+                    flashSavedBadge("✓ Préférence commerçant mémorisée");
+                    await Promise.all([syncBudget(), loadTransactions(), loadMerchantRules()]);
                 }
             } catch (e) {
                 console.error("Failed to update transaction:", e);
@@ -381,8 +794,7 @@
                     method: "DELETE"
                 });
                 if (res.ok) {
-                    await syncBudget();
-                    await loadTransactions();
+                    await Promise.all([syncBudget(), loadTransactions()]);
                 }
             } catch (e) {
                 console.error("Failed to delete transaction:", e);
@@ -397,8 +809,8 @@
 
             if (!rawText) return;
 
-            statusEl.innerText = "LLM is analyzing...";
-            statusEl.className = "text-sm text-yellow-400 mt-2 min-h-[1.25rem]";
+            statusEl.innerText = "Analyse LLM en cours...";
+            statusEl.className = "text-sm text-yellow-400 min-h-[1.25rem]";
 
             const bodyPayload = { raw_text: rawText };
             if (dateEl.value) {
@@ -418,17 +830,16 @@
                 }
 
                 const aiResult = await response.json();
-                statusEl.innerText = `Saved! ${aiResult.clean_merchant} - €${Number(aiResult.amount).toFixed(2)} (${aiResult.category}) [${aiResult.transaction_date}]`;
-                statusEl.className = "text-sm text-green-400 mt-2 min-h-[1.25rem]";
+                statusEl.innerText = `✓ Enregistré : ${aiResult.clean_merchant} - €${Number(aiResult.amount).toFixed(2)} (${aiResult.category}) [${aiResult.transaction_date}]`;
+                statusEl.className = "text-sm text-green-400 min-h-[1.25rem]";
                 inputEl.value = "";
                 dateEl.value = "";
 
-                await syncBudget();
-                await loadTransactions();
+                await Promise.all([syncBudget(), loadTransactions()]);
             } catch (error) {
                 console.error("Error classifying transaction:", error);
-                statusEl.innerText = `Error: ${error.message}`;
-                statusEl.className = "text-sm text-red-400 mt-2 min-h-[1.25rem]";
+                statusEl.innerText = `Erreur : ${error.message}`;
+                statusEl.className = "text-sm text-red-400 min-h-[1.25rem]";
             }
         }
     </script>

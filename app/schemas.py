@@ -31,21 +31,36 @@ CATEGORY_SYNONYMS = {
     "restaurant": "Dining",
     "bar": "Dining",
     "cafe": "Dining",
+    "boulangerie": "Dining",
+    "fastfood": "Dining",
     "supermarket": "Groceries",
+    "supermarche": "Groceries",
     "market": "Groceries",
+    "courses": "Groceries",
     "travel": "Transport",
     "transit": "Transport",
     "fuel": "Transport",
+    "train": "Transport",
+    "tram": "Transport",
+    "bus": "Transport",
     "bills": "Utilities",
     "housing": "Utilities",
     "rent": "Utilities",
+    "loyer": "Utilities",
+    "electricite": "Utilities",
+    "internet": "Utilities",
     "leisure": "Entertainment",
     "movies": "Entertainment",
+    "cinema": "Entertainment",
+    "sortie": "Entertainment",
     "retail": "Shopping",
     "clothes": "Shopping",
+    "achats": "Shopping",
     "medical": "Health",
     "pharmacy": "Health",
+    "sante": "Health",
     "subscription": "Subscriptions",
+    "abonnement": "Subscriptions",
 }
 
 
@@ -158,6 +173,72 @@ class BudgetSettingsSchema(BaseModel):
     monthly_income: float = Field(default=2000.0, gt=0)
     savings_target_percent: float = Field(default=20.0, ge=0, le=100)
     fixed_bills: float = Field(default=800.0, ge=0)
+    preferred_llm_model: str = Field(default="gemma2:2b")
+    preferred_vision_model: str = Field(default="qwen3.5:9b")
+
+
+class FixedBillCreate(BaseModel):
+    name: str = Field(..., min_length=1, examples=["Loyer Appartement"])
+    amount: float = Field(..., ge=0)
+    category: CategoryType = "Utilities"
+    is_active: bool = True
+
+    @field_validator("amount", mode="before")
+    @classmethod
+    def positive_bill_amount(cls, v: object) -> float:
+        return round(abs(float(v)), 2)
+
+    @field_validator("category", mode="before")
+    @classmethod
+    def coerce_bill_cat(cls, v: object) -> str:
+        return normalize_category(v)
+
+
+class FixedBillUpdate(BaseModel):
+    name: Optional[str] = None
+    amount: Optional[float] = Field(default=None, ge=0)
+    category: Optional[CategoryType] = None
+    is_active: Optional[bool] = None
+
+
+class FixedBillRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    amount: float
+    category: str
+    is_active: bool
+
+
+class MerchantRuleCreate(BaseModel):
+    merchant_key: str = Field(..., min_length=1, description="Mot-clé ou nom commerçant à reconnaître")
+    clean_merchant: str = Field(..., min_length=1, description="Nom propre affiché")
+    category: CategoryType = "Other"
+    is_recurring: bool = False
+
+    @field_validator("category", mode="before")
+    @classmethod
+    def coerce_rule_cat(cls, v: object) -> str:
+        return normalize_category(v)
+
+
+class MerchantRuleRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    merchant_key: str
+    clean_merchant: str
+    category: str
+    is_recurring: bool
+
+
+class BulkIngestionResponse(BaseModel):
+    source_type: Literal["csv", "pdf", "image"]
+    imported_count: int
+    skipped_count: int
+    transactions: List[TransactionRead]
+    notes: List[str] = []
 
 
 class CalendarBudgetSyncResponse(BaseModel):

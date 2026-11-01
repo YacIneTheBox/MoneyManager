@@ -1,5 +1,5 @@
 from datetime import date
-from sqlalchemy import Column, Integer, String, Float, Boolean, Date
+from sqlalchemy import Boolean, Column, Date, Float, Integer, String
 from app.database import Base
 
 
@@ -33,6 +33,16 @@ class MerchantRule(Base):
     is_recurring = Column(Boolean, default=False, nullable=False)
 
 
+class FixedBill(Base):
+    __tablename__ = "fixed_bills"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String, nullable=False)
+    amount = Column(Float, nullable=False)
+    category = Column(String, default="Utilities", nullable=False)
+    is_active = Column(Boolean, default=True, nullable=False)
+
+
 class BudgetSettings(Base):
     __tablename__ = "budget_settings"
 
@@ -40,3 +50,5 @@ class BudgetSettings(Base):
     monthly_income = Column(Float, default=2000.0, nullable=False)
     savings_target_percent = Column(Float, default=20.0, nullable=False)
     fixed_bills = Column(Float, default=800.0, nullable=False)
+    preferred_llm_model = Column(String, default="gemma2:2b", nullable=False)
+    preferred_vision_model = Column(String, default="qwen3.5:9b", nullable=False)
