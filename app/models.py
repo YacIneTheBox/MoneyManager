@@ -47,6 +47,7 @@ class BudgetSettings(Base):
     __tablename__ = "budget_settings"
 
     id = Column(Integer, primary_key=True, index=True)
+    current_bank_balance = Column(Float, default=1500.0, nullable=False)
     monthly_income = Column(Float, default=2000.0, nullable=False)
     savings_target_percent = Column(Float, default=20.0, nullable=False)
     fixed_bills = Column(Float, default=800.0, nullable=False)

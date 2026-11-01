@@ -1,11 +1,13 @@
 import base64
 import calendar
 from datetime import date
+import io
 import json
 import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
 import httpx
+from PIL import Image
 from dotenv import load_dotenv
 from app.schemas import ALLOWED_CATEGORIES, TransactionClassifiedResponse, normalize_category
 
@@ -17,6 +19,29 @@ OLLAMA_VISION_MODEL = os.getenv("OLLAMA_VISION_MODEL", "qwen3.5:9b")
 
 DATE_ISO_RE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
 DATE_SLASH_RE = re.compile(r"\b0?(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{2,4}))?\b")
+
+FRENCH_MONTHS = {
+    "janvier": 1, "janv": 1, "jan": 1,
+    "fevrier": 2, "février": 2, "fevr": 2, "févr": 2, "fev": 2,
+    "mars": 3, "mar": 3,
+    "avril": 4, "avr": 4,
+    "mai": 5,
+    "juin": 6,
+    "juillet": 7, "juil": 7,
+    "aout": 8, "août": 8,
+    "septembre": 9, "sept": 9, "sep": 9,
+    "octobre": 10, "oct": 10,
+    "novembre": 11, "nov": 11,
+    "decembre": 12, "décembre": 12, "dec": 12, "déc": 12,
+}
+
+DATE_FRENCH_TEXT_RE = re.compile(
+    r"\b(?:lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)?\s*(\d{1,2})(?:er)?\s+"
+    r"(janvier|janv|jan|février|fevrier|févr|fevr|fev|mars|mar|avril|avr|mai|juin|juillet|juil|août|aout|septembre|sept|sep|octobre|oct|novembre|nov|décembre|decembre|déc|dec)\.?"
+    r"(?:\s+(\d{4}))?\b",
+    re.IGNORECASE,
+)
+
 AMOUNT_RE = re.compile(
     r"(?:[-+]?\s*\d+(?:[.,]\d{1,2})\s*(?:EUR|€|euro|euros|\$)?)|(?:[-+]?\s*\d+\s*(?:EUR|€|euro|euros|\$))",
     re.IGNORECASE,
@@ -25,17 +50,17 @@ FALLBACK_FLOAT_RE = re.compile(r"[-+]?\d+(?:[.,]\d{1,2})?")
 
 KEYWORD_CATEGORY_MAP: List[Tuple[Tuple[str, ...], str, bool]] = [
     (
-        ("carrefour", "leclerc", "lidl", "auchan", "intermarche", "super u", "u express", "monoprix", "franprix", "casino", "picard", "biocoop", "aldi"),
+        ("carrefour", "leclerc", "lidl", "auchan", "intermarche", "super u", "u express", "monoprix", "franprix", "casino", "picard", "biocoop", "aldi", "superm", "epicerie"),
         "Groceries",
         False,
     ),
     (
-        ("bistrot", "restaurant", "mcdo", "mcdonald", "burger king", "kfc", "kebab", "tacos", "sushi", "pizza", "boulangerie", "paul", "starbucks", "cafe", "bar ", "joker bar", "uber eats", "deliveroo", "rayan"),
+        ("bistrot", "restaurant", "mcdo", "mcdonald", "burger king", "kfc", "kebab", "tacos", "sushi", "pizza", "boulangerie", "paul", "starbucks", "cafe", "bar ", "joker bar", "uber eats", "deliveroo", "rayan", "newwai", "traiteur", "brasserie"),
         "Dining",
         False,
     ),
     (
-        ("irigo", "sncf", "trainline", "ratp", "navigo", "uber", "bolt", "blablacar", "totalenergies", "esso", "shell", "parking", "peage", "tram", "bus"),
+        ("irigo", "sncf", "trainline", "ratp", "navigo", "velib", "vélib", "uber", "bolt", "blablacar", "totalenergies", "esso", "shell", "parking", "peage", "tram", "bus", "metro"),
         "Transport",
         False,
     ),
@@ -67,10 +92,37 @@ KEYWORD_CATEGORY_MAP: List[Tuple[Tuple[str, ...], str, bool]] = [
 ]
 
 
+def _normalize_image_for_vision(image_bytes: bytes) -> bytes:
+    """
+    Convertit toute image (ex: PNG RGBA avec transparence) en PNG RGB propre sur fond blanc
+    pour optimiser la reconnaissance par les modèles Vision et l'OCR.
+    """
+    try:
+        img = Image.open(io.BytesIO(image_bytes))
+        if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+            alpha = img.convert("RGBA")
+            bg = Image.new("RGB", alpha.size, (255, 255, 255))
+            bg.paste(alpha, mask=alpha.split()[3])
+            img = bg
+        else:
+            img = img.convert("RGB")
+
+        out = io.BytesIO()
+        img.save(out, format="PNG")
+        return out.getvalue()
+    except Exception:
+        return image_bytes
+
+
 def extract_date_from_text(raw_text: str, ref_date: Optional[date] = None) -> Optional[date]:
     """
-    Extrait une date explicite depuis le libellé (ex: '26/10', '028/10', '25/10/2026', '2026-10-25').
+    Extrait une date explicite depuis le libellé :
+    - '2026-10-25'
+    - '26/10', '028/10', '25/10/2026'
+    - 'Lundi 5 octobre', 'Vendredi 2 octobre 2026'
     """
+    if not raw_text:
+        return None
     ref = ref_date or date.today()
 
     iso_match = DATE_ISO_RE.search(raw_text)
@@ -81,12 +133,24 @@ def extract_date_from_text(raw_text: str, ref_date: Optional[date] = None) -> Op
         except ValueError:
             pass
 
+    # Date écrite en français (ex: "Lundi 5 octobre", "2 octobre")
+    fr_match = DATE_FRENCH_TEXT_RE.search(raw_text)
+    if fr_match:
+        day_str, month_name, year_str = fr_match.groups()
+        day_val = int(day_str)
+        month_val = FRENCH_MONTHS.get(month_name.lower().rstrip("."))
+        if month_val:
+            year_val = int(year_str) if year_str else ref.year
+            if not year_str and month_val > ref.month and (month_val - ref.month) >= 10:
+                year_val -= 1
+            max_day = calendar.monthrange(year_val, month_val)[1]
+            if 1 <= day_val <= max_day:
+                return date(year_val, month_val, day_val)
+
     for match in DATE_SLASH_RE.finditer(raw_text):
-        # Ignorer si c'est précédé ou suivi immédiatement d'un symbole monétaire (ex: 5.90 euro)
         span_start, span_end = match.span()
         sep = raw_text[span_start:span_end]
-        if "." in sep and not "/" in sep and not "-" in sep:
-            # Ne traiter 'DD.MM.YYYY' avec points que s'il y a 3 parties (année incluse)
+        if "." in sep and "/" not in sep and "-" not in sep:
             if not match.group(3):
                 continue
 
@@ -113,11 +177,14 @@ def extract_date_from_text(raw_text: str, ref_date: Optional[date] = None) -> Op
 def extract_amount_from_text(raw_text: str) -> Optional[float]:
     """
     Extrait de manière déterministe le montant financier depuis le libellé brut,
-    après suppression des motifs de dates (ex: 26/10) pour éviter toute confusion.
+    après suppression des motifs de dates et d'heures (ex: 14h14, 26/10) et codes postaux (ex: 94800).
     """
     cleaned = DATE_ISO_RE.sub(" ", raw_text)
+    cleaned = DATE_FRENCH_TEXT_RE.sub(" ", cleaned)
     cleaned = re.sub(r"\b0?\d{1,2}/\d{1,2}(?:/\d{2,4})?\b", " ", cleaned)
     cleaned = re.sub(r"\b0?\d{1,2}-\d{1,2}-\d{2,4}\b", " ", cleaned)
+    cleaned = re.sub(r"\b\d{1,2}h\d{2}\b", " ", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\b\d{5}\b", " ", cleaned)  # Code postal français (ex: 94800)
 
     matches = AMOUNT_RE.findall(cleaned)
     if matches:
@@ -137,10 +204,13 @@ def extract_amount_from_text(raw_text: str) -> Optional[float]:
 
 def clean_merchant_heuristically(raw_text: str) -> str:
     """
-    Nettoie un libellé bancaire brut sans LLM (supprime CB, dates, montants, devises).
+    Nettoie un libellé bancaire brut sans LLM (supprime CB, dates, heures, codes postaux, montants, devises).
     """
     text = DATE_ISO_RE.sub(" ", raw_text)
+    text = DATE_FRENCH_TEXT_RE.sub(" ", text)
     text = re.sub(r"\b0?\d{1,2}/\d{1,2}(?:/\d{2,4})?\b", " ", text)
+    text = re.sub(r"\b\d{1,2}h\d{2}\b", " ", text, flags=re.IGNORECASE)
+    text = re.sub(r"\b\d{5}\b", " ", text)
     text = re.sub(
         r"\b(CB|CARTE|PAIEMENT|PRLV|SEPA|VIREMENT|VIR|ACHAT|FACTURE|EUR|EURO|EUROS)\b",
         " ",
@@ -148,6 +218,7 @@ def clean_merchant_heuristically(raw_text: str) -> str:
         flags=re.IGNORECASE,
     )
     text = re.sub(r"[-+]?\d+(?:[.,]\d{1,2})?\s*(?:€|\$)?", " ", text)
+    text = re.sub(r"[•>]", " ", text)
     text = re.sub(r"\s+", " ", text).strip(" -_*/:,;.")
     return text.title() if text else raw_text.strip()
 
@@ -189,10 +260,10 @@ RULES:
 2. 'clean_merchant': Extract only the core merchant name (e.g., "Uber", "Carrefour", "Leroy Merlin"). Remove dates, card prefixes (CB, PRLV), or amounts.
 3. 'amount': Extract the numeric transaction amount ONLY as a POSITIVE float (absolute value). Convert commas to dots and remove currency symbols.
 4. 'category': Choose EXACTLY ONE from this list: {categories_str}.
-   - Supermarkets (Carrefour, Lidl, Auchan, Leclerc) -> "Groceries"
+   - Supermarkets (Carrefour, Lidl, Auchan, Leclerc, Superm) -> "Groceries"
    - Restaurants, bars, fast-food, bakeries -> "Dining"
    - DIY, clothes, electronics, stores (Leroy Merlin, Decathlon, Amazon, Fnac) -> "Shopping"
-   - Bus, tram, train, fuel, Uber (SNCF, Irigo, RATP) -> "Transport"
+   - Bus, tram, train, bike, fuel, Uber (SNCF, Irigo, RATP, Velib) -> "Transport"
    - Electricity, water, internet, rent (EDF, Engie, Orange) -> "Utilities"
    - Cinema, concerts, games, outings -> "Entertainment"
    - Doctor, pharmacy, mutuelle -> "Health"
@@ -237,7 +308,6 @@ EXPECTED JSON STRUCTURE:
                 raw_json_str = result.get("response", "{}")
                 parsed_data = json.loads(raw_json_str)
         except Exception:
-            # Si Ollama est indisponible mais qu'on a le montant par regex, utiliser le fallback heuristique
             if regex_amount is None:
                 raise
             if heuristic_match:
@@ -270,7 +340,6 @@ EXPECTED JSON STRUCTURE:
         category = normalize_category(parsed_data.get("category", "Other"))
         is_recurring = bool(parsed_data.get("is_recurring", False))
 
-        # Si le LLM renvoie "Other" ou une catégorie générique alors que notre dictionnaire heuristique connaît exactement l'enseigne (ex: Leroy Merlin -> Shopping)
         if heuristic_match and category in ("Other", "Utilities") and heuristic_match[1] != category:
             category = heuristic_match[1]
             is_recurring = heuristic_match[2]
@@ -292,47 +361,64 @@ EXPECTED JSON STRUCTURE:
         Utilise un modèle Vision Ollama (ex: qwen3.5:9b) pour extraire les transactions
         depuis une capture d'écran d'application bancaire ou une photo de ticket de caisse.
         """
-        b64_image = base64.b64encode(image_bytes).decode("utf-8")
+        clean_png_bytes = _normalize_image_for_vision(image_bytes)
+        b64_image = base64.b64encode(clean_png_bytes).decode("utf-8")
         categories_str = json.dumps(list(ALLOWED_CATEGORIES))
 
-        prompt = f"""Analyze this image (bank app screenshot, bank statement, or store receipt).
+        prompt = f"""Analyze this image (bank app screenshot, meal voucher app like Swile/Edenred, bank statement, or store receipt).
 Extract ALL expense transactions visible in the image.
-If it is a store receipt (ticket de caisse), extract a single transaction with the store name and the final TOTAL amount paid.
-If it is a bank app screenshot or list of transactions, extract each expense transaction.
+Notice that dates may appear as section headers above one or more transactions (e.g. "Lundi 5 octobre", "Vendredi 2 octobre") and amounts may be on the right side with a minus sign (e.g. "-0,50 €", "-9,80 €").
+Convert all amounts to POSITIVE floats (e.g. 0.50, 9.80, 0.37) and dates to "DD/MM" format (e.g. "05/10", "02/10").
 
 Output MUST be strictly valid JSON with this structure:
 {{
   "transactions": [
     {{
-      "date": "DD/MM/YYYY or DD/MM or empty string if not visible",
-      "clean_merchant": "Merchant or store name",
-      "amount": 12.50,
+      "date": "DD/MM or DD/MM/YYYY",
+      "clean_merchant": "Merchant name only (e.g. VILLEJUIF SUPERM, NEWWAI, VELIB METROPOLE)",
+      "amount": 9.80,
       "category": "One of {categories_str}",
       "is_recurring": false,
-      "raw_text": "Original line text"
+      "raw_text": "Original merchant and details"
     }}
   ]
 }}"""
 
-        payload = {
-            "model": vision_model or self.vision_model,
-            "prompt": prompt,
-            "images": [b64_image],
-            "stream": False,
-            "format": "json",
-            "think": False,
-            "options": {"temperature": 0},
-        }
+        candidate_models = []
+        if vision_model and vision_model.strip():
+            candidate_models.append(vision_model.strip())
+        if self.vision_model not in candidate_models:
+            candidate_models.append(self.vision_model)
+        if "qwen3.5:9b" not in candidate_models:
+            candidate_models.append("qwen3.5:9b")
 
-        async with httpx.AsyncClient(timeout=90.0) as client:
-            response = await client.post(f"{self.base_url}/api/generate", json=payload)
-            response.raise_for_status()
-            raw_json = response.json().get("response", "{}")
-            data = json.loads(raw_json)
-            txs = data.get("transactions", [])
-            if isinstance(txs, list):
-                return txs
-            return []
+        last_err: Optional[Exception] = None
+        for model_name in candidate_models:
+            payload = {
+                "model": model_name,
+                "prompt": prompt,
+                "images": [b64_image],
+                "stream": False,
+                "format": "json",
+                "think": False,
+                "options": {"temperature": 0},
+            }
+            try:
+                async with httpx.AsyncClient(timeout=90.0) as client:
+                    response = await client.post(f"{self.base_url}/api/generate", json=payload)
+                    response.raise_for_status()
+                    raw_json = response.json().get("response", "{}")
+                    data = json.loads(raw_json)
+                    txs = data.get("transactions", [])
+                    if isinstance(txs, list) and len(txs) > 0:
+                        return txs
+            except Exception as e:
+                last_err = e
+                continue
+
+        if last_err:
+            raise last_err
+        return []
 
     async def estimate_event_cost(
         self, event_title: str, model_override: Optional[str] = None

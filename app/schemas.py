@@ -43,6 +43,8 @@ CATEGORY_SYNONYMS = {
     "train": "Transport",
     "tram": "Transport",
     "bus": "Transport",
+    "velo": "Transport",
+    "velib": "Transport",
     "bills": "Utilities",
     "housing": "Utilities",
     "rent": "Utilities",
@@ -90,6 +92,42 @@ class BudgetCalculationResponse(BaseModel):
     total_savings_amount: float
     remaining_liquid_pool: float
     database_spent_total: float = 0.0
+
+
+class BalancePredictionRequest(BaseModel):
+    current_bank_balance: float = Field(..., description="Solde actuel du compte bancaire en EUR")
+    target_date: date = Field(..., description="Date future cible pour la projection")
+    monthly_income: float = Field(..., gt=0)
+    savings_target_percent: float = Field(..., ge=0, le=100)
+    fixed_bills: float = Field(..., ge=0)
+    current_day: Optional[int] = Field(default=None, ge=1, le=31)
+
+
+class SavingsTierComparison(BaseModel):
+    savings_percent: float
+    monthly_savings_amount: float
+    daily_allowance: float
+    projected_bank_balance: float
+    projected_saved_portion: float
+
+
+class BalancePredictionResponse(BaseModel):
+    reference_date: date
+    target_date: date
+    days_until_target: int
+    paydays_crossed: int
+    current_bank_balance: float
+    savings_target_percent: float
+    # Projection basée sur le respect du % d'épargne choisi
+    projected_balance_target_plan: float
+    cumulative_savings_set_aside: float
+    projected_liquid_checking: float
+    target_daily_allowance: float
+    # Projection basée sur le rythme réel des dépenses enregistrées en base
+    real_daily_burn_rate: float
+    projected_balance_real_pace: float
+    # Comparatif multi-taux d'épargne (ex: 0%, 10%, 20%, 30%, 40%)
+    comparison_tiers: List[SavingsTierComparison]
 
 
 class TransactionClassifyRequest(BaseModel):
@@ -170,6 +208,7 @@ class EventCostUpdateRequest(BaseModel):
 
 
 class BudgetSettingsSchema(BaseModel):
+    current_bank_balance: float = Field(default=1500.0)
     monthly_income: float = Field(default=2000.0, gt=0)
     savings_target_percent: float = Field(default=20.0, ge=0, le=100)
     fixed_bills: float = Field(default=800.0, ge=0)

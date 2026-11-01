@@ -74,7 +74,6 @@ def match_saved_merchant_rule(
 ) -> Optional[models.MerchantRule]:
     raw_lower = raw_text.lower()
     merch_lower = candidate_merchant.lower()
-    # Priorité aux correspondances exactes puis par sous-chaîne
     for rule in rules:
         key = rule.merchant_key.strip().lower()
         if key and (key == merch_lower or key in raw_lower or key in merch_lower):
@@ -95,8 +94,8 @@ class IngestionService:
     ) -> Tuple[List[models.Transaction], int]:
         """
         Prend une liste d'éléments bruts extraits (CSV, PDF ou Image),
-        applique d'abord les règles commerçants sauvegardées par l'utilisateur,
-        puis les heuristiques rapides ou le LLM, et enregistre en base SQLite.
+        convertit systématiquement les montants négatifs (ex: -0.50, -9.80) en valeurs absolues positives,
+        applique les préférences commerçants sauvegardées par l'utilisateur, et enregistre en base SQLite.
         """
         today = ref_date or date.today()
         rules = db.query(models.MerchantRule).all()
@@ -105,15 +104,24 @@ class IngestionService:
 
         for item in raw_items:
             raw_text = str(item.get("raw_text") or "").strip()
-            amount = item.get("amount")
-            if amount is None and raw_text:
-                amount = extract_amount_from_text(raw_text)
+            raw_amt = item.get("amount")
 
-            if amount is None or float(amount) <= 0:
+            parsed_amt: Optional[float] = None
+            if isinstance(raw_amt, (int, float)):
+                parsed_amt = abs(float(raw_amt))
+            elif isinstance(raw_amt, str):
+                cell_val = _parse_float_cell(raw_amt)
+                if cell_val is not None:
+                    parsed_amt = abs(cell_val)
+
+            if (parsed_amt is None or parsed_amt == 0.0) and raw_text:
+                parsed_amt = extract_amount_from_text(raw_text)
+
+            if parsed_amt is None or parsed_amt <= 0.0:
                 skipped += 1
                 continue
 
-            amount_val = round(abs(float(amount)), 2)
+            amount_val = round(parsed_amt, 2)
 
             tx_date = item.get("date")
             if isinstance(tx_date, str):
@@ -128,7 +136,7 @@ class IngestionService:
             category = item.get("category")
             is_recurring = bool(item.get("is_recurring", False))
 
-            # 1. Vérifier les préférences / règles commerçants sauvegardées par l'utilisateur
+            # 1. Vérifier les préférences commerçants sauvegardées par l'utilisateur
             matched_rule = match_saved_merchant_rule(raw_text, clean_merchant, rules)
             if matched_rule:
                 clean_merchant = matched_rule.clean_merchant
@@ -140,7 +148,8 @@ class IngestionService:
                 if heur:
                     if not item.get("clean_merchant"):
                         clean_merchant = heur[0]
-                    category = category or heur[1]
+                    if not category or normalize_category(category) == "Other":
+                        category = heur[1]
                     is_recurring = heur[2]
                 elif not category or normalize_category(category) == "Other":
                     # 3. Appel LLM si le commerçant est inconnu
@@ -219,8 +228,6 @@ class IngestionService:
                     raw_amount = _parse_float_cell(row[debit_idx])
                 elif amount_idx is not None and amount_idx < len(row) and row[amount_idx].strip():
                     raw_amount = _parse_float_cell(row[amount_idx])
-                    # Si le fichier CSV contient à la fois des revenus (>0) et des dépenses (<0),
-                    # on ignore les virements entrants manifestes (ex: Salaire, Virement reçu > 0)
                     if (
                         raw_amount is not None
                         and raw_amount > 0
@@ -267,7 +274,6 @@ class IngestionService:
             extracted_text = ""
 
         if not extracted_text.strip():
-            # Fallback sur pdftotext si présent sur le système
             try:
                 proc = subprocess.run(
                     ["pdftotext", "-layout", "-", "-"],
@@ -284,13 +290,18 @@ class IngestionService:
 
     def parse_text_lines(self, text: str, ref_date: Optional[date] = None) -> List[Dict[str, Any]]:
         """
-        Extrait les lignes de transactions depuis un texte de relevé bancaire PDF ou d'OCR.
+        Extrait les lignes de transactions depuis un relevé PDF ou un texte OCR,
+        en gérant à la fois les lignes complètes (Date + Libellé + Montant) et les
+        captures d'applications bancaires où la date est un en-tête de section
+        (ex: "Lundi 5 octobre") suivi des commerçants et montants.
         """
         items: List[Dict[str, Any]] = []
         lines = [line.strip() for line in text.splitlines() if line.strip()]
+        current_section_date: Optional[date] = None
+        pending_merchant: Optional[str] = None
 
         for line in lines:
-            if len(line) < 5:
+            if len(line) < 3:
                 continue
             lower = line.lower()
             if any(
@@ -307,20 +318,49 @@ class IngestionService:
             ):
                 continue
 
-            tx_date = extract_date_from_text(line, ref_date=ref_date)
-            amt = extract_amount_from_text(line)
+            line_date = extract_date_from_text(line, ref_date=ref_date)
+            line_amt = extract_amount_from_text(line)
 
-            if tx_date is not None and amt is not None and amt > 0:
+            # Cas 1 : En-tête de date seul (ex: "Lundi 5 octobre")
+            if line_date is not None and line_amt is None:
+                current_section_date = line_date
+                pending_merchant = None
+                continue
+
+            # Cas 2 : Ligne contenant à la fois une date et un montant
+            if line_date is not None and line_amt is not None and line_amt > 0:
+                current_section_date = line_date
                 items.append(
                     {
                         "raw_text": line,
                         "clean_merchant": clean_merchant_heuristically(line),
-                        "amount": amt,
-                        "date": tx_date,
+                        "amount": line_amt,
+                        "date": line_date,
                     }
                 )
+                pending_merchant = None
+                continue
 
-        # Si aucune ligne datée n'est trouvée mais qu'il s'agit d'un ticket de caisse avec un TOTAL
+            # Cas 3 : Ligne avec montant (sous un en-tête de date ou avec le commerçant à la ligne précédente)
+            if line_amt is not None and line_amt > 0:
+                line_cleaned_merch = clean_merchant_heuristically(line)
+                merchant = pending_merchant or line_cleaned_merch or "Transaction"
+                combined_raw = f"{pending_merchant or ''} {line}".strip()
+                items.append(
+                    {
+                        "raw_text": combined_raw,
+                        "clean_merchant": merchant,
+                        "amount": line_amt,
+                        "date": current_section_date or (ref_date or date.today()),
+                    }
+                )
+                pending_merchant = None
+            else:
+                # Ligne de texte sans montant -> probablement le nom du commerçant (ex: "VILLEJUIF SUPERM")
+                cleaned_candidate = clean_merchant_heuristically(line)
+                if cleaned_candidate and len(cleaned_candidate) >= 2:
+                    pending_merchant = cleaned_candidate
+
         if not items and lines:
             full_text = " ".join(lines)
             total_match = re.search(
@@ -333,7 +373,7 @@ class IngestionService:
                 if total_match
                 else extract_amount_from_text(full_text)
             )
-            if amt and amt > 0:
+            if amt and abs(amt) > 0:
                 merchant_line = lines[0][:60]
                 items.append(
                     {
@@ -353,7 +393,7 @@ class IngestionService:
         vision_model: Optional[str] = None,
     ) -> Tuple[List[Dict[str, Any]], List[str]]:
         notes: List[str] = []
-        # 1. Essayer le modèle Vision Ollama (ex: qwen3.5:9b)
+        # 1. Utiliser le modèle Vision Ollama (qwen3.5:9b)
         try:
             vision_txs = await self.llm_service.extract_transactions_from_image(
                 content, vision_model=vision_model
@@ -364,21 +404,24 @@ class IngestionService:
         except Exception as e:
             notes.append(f"Vision LLM indisponible ({str(e)[:80]}), bascule sur OCR Tesseract.")
 
-        # 2. Fallback sur Tesseract OCR local
-        try:
-            proc = subprocess.run(
-                ["tesseract", "stdin", "stdout"],
-                input=content,
-                capture_output=True,
-                timeout=20,
-                check=False,
-            )
-            ocr_text = _decode_bytes(proc.stdout)
-            if ocr_text.strip():
-                parsed = self.parse_text_lines(ocr_text, ref_date=ref_date)
-                notes.append("Extrait via OCR Tesseract local")
-                return parsed, notes
-        except Exception as e:
-            notes.append(f"Erreur OCR: {str(e)}")
+        # 2. Fallback sur Tesseract OCR local avec --psm 6 et langue disponible
+        for lang_args in (["-l", "afr", "--psm", "6"], ["--psm", "6"]):
+            try:
+                proc = subprocess.run(
+                    ["tesseract", "stdin", "stdout", *lang_args],
+                    input=content,
+                    capture_output=True,
+                    timeout=20,
+                    check=False,
+                )
+                ocr_text = _decode_bytes(proc.stdout)
+                if ocr_text.strip():
+                    parsed = self.parse_text_lines(ocr_text, ref_date=ref_date)
+                    if parsed:
+                        notes.append("Extrait via OCR Tesseract local")
+                        return parsed, notes
+            except Exception as e:
+                notes.append(f"Erreur OCR: {str(e)}")
+                break
 
         return [], notes

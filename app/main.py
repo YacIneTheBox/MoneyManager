@@ -12,6 +12,8 @@ from sqlalchemy.orm import Session
 from app import models
 from app.database import BASE_DIR, engine, get_db
 from app.schemas import (
+    BalancePredictionRequest,
+    BalancePredictionResponse,
     BudgetCalculationRequest,
     BudgetCalculationResponse,
     BudgetSettingsSchema,
@@ -49,6 +51,12 @@ def _ensure_schema_migrations() -> None:
             for row in conn.execute(text("PRAGMA table_info(budget_settings)")).fetchall()
         ]
         if cols:
+            if "current_bank_balance" not in cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE budget_settings ADD COLUMN current_bank_balance FLOAT DEFAULT 1500.0 NOT NULL"
+                    )
+                )
             if "preferred_llm_model" not in cols:
                 conn.execute(
                     text(
@@ -65,7 +73,7 @@ def _ensure_schema_migrations() -> None:
 
 _ensure_schema_migrations()
 
-app = FastAPI(title="Local Dynamic Budgeting Engine", version="0.3.0")
+app = FastAPI(title="Local Dynamic Budgeting Engine", version="0.4.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -91,6 +99,7 @@ def _get_or_create_settings(db: Session) -> models.BudgetSettings:
     row = db.query(models.BudgetSettings).first()
     if not row:
         row = models.BudgetSettings(
+            current_bank_balance=1500.0,
             monthly_income=2000.0,
             savings_target_percent=20.0,
             fixed_bills=800.0,
@@ -104,10 +113,6 @@ def _get_or_create_settings(db: Session) -> models.BudgetSettings:
 
 
 def _sync_fixed_bills_total(db: Session) -> Optional[float]:
-    """
-    Si l'utilisateur a défini une liste de charges fixes détaillées, met à jour
-    automatiquement le montant total `fixed_bills` dans ses préférences.
-    """
     count = db.query(func.count(models.FixedBill.id)).scalar() or 0
     if count == 0:
         return None
@@ -144,6 +149,7 @@ def health_check():
 def get_settings(db: Session = Depends(get_db)):
     row = _get_or_create_settings(db)
     return BudgetSettingsSchema(
+        current_bank_balance=row.current_bank_balance,
         monthly_income=row.monthly_income,
         savings_target_percent=row.savings_target_percent,
         fixed_bills=row.fixed_bills,
@@ -155,6 +161,7 @@ def get_settings(db: Session = Depends(get_db)):
 @app.put("/settings", response_model=BudgetSettingsSchema)
 def update_settings(payload: BudgetSettingsSchema, db: Session = Depends(get_db)):
     row = _get_or_create_settings(db)
+    row.current_bank_balance = payload.current_bank_balance
     row.monthly_income = payload.monthly_income
     row.savings_target_percent = payload.savings_target_percent
     row.fixed_bills = payload.fixed_bills
@@ -163,6 +170,7 @@ def update_settings(payload: BudgetSettingsSchema, db: Session = Depends(get_db)
     db.commit()
     db.refresh(row)
     return BudgetSettingsSchema(
+        current_bank_balance=row.current_bank_balance,
         monthly_income=row.monthly_income,
         savings_target_percent=row.savings_target_percent,
         fixed_bills=row.fixed_bills,
@@ -266,7 +274,7 @@ def delete_merchant_rule(rule_id: int, db: Session = Depends(get_db)):
 
 
 # ============================================================================
-# CALCUL DU BUDGET & SYNCHRONISATION CALENDRIER
+# CALCUL DU BUDGET, SYNCHRONISATION CALENDRIER & PRÉDICTION DU SOLDE FUTUR
 # ============================================================================
 
 @app.post("/budget/calculate", response_model=BudgetCalculationResponse)
@@ -277,6 +285,42 @@ def calculate_budget(payload: BudgetCalculationRequest, db: Session = Depends(ge
         return BudgetEngine.calculate_daily_limit(payload)
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/budget/predict-balance", response_model=BalancePredictionResponse)
+def predict_balance(payload: BalancePredictionRequest, db: Session = Depends(get_db)):
+    try:
+        today = date.today()
+        ref_date = (
+            _get_safe_ref_date(payload.current_day, base_date=today)
+            if payload.current_day
+            else today
+        )
+
+        settings_row = _get_or_create_settings(db)
+        settings_row.current_bank_balance = payload.current_bank_balance
+        settings_row.monthly_income = payload.monthly_income
+        settings_row.savings_target_percent = payload.savings_target_percent
+        settings_row.fixed_bills = payload.fixed_bills
+        db.commit()
+
+        upcoming_events = calendar_service.extract_month_events(ref_date)
+        cached_rows = db.query(models.EventCostCache).all()
+        cost_map = {row.event_title: row.estimated_cost for row in cached_rows}
+        event_reserves = sum(
+            float(cost_map.get(ev.title.strip(), 0.0))
+            for ev in upcoming_events
+            if ev.date <= payload.target_date
+        )
+
+        return BudgetEngine.predict_future_balance(
+            payload=payload,
+            db=db,
+            ref_date=ref_date,
+            upcoming_event_reserves=round(event_reserves, 2),
+        )
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Prediction error: {str(e)}")
 
 
 @app.post("/budget/sync-calendar", response_model=CalendarBudgetSyncResponse)
@@ -421,12 +465,6 @@ async def ingest_transaction_file(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
 ):
-    """
-    Ingestion universelle de fichiers :
-    - Relevé ou export bancaire CSV (.csv)
-    - Relevé bancaire ou facture PDF (.pdf)
-    - Capture d'écran d'application bancaire ou photo de ticket (.png, .jpg, .jpeg, .webp)
-    """
     content = await file.read()
     if not content:
         raise HTTPException(status_code=400, detail="Le fichier envoyé est vide.")
@@ -518,7 +556,6 @@ def update_transaction(
     if payload.date is not None:
         tx.date = payload.date
 
-    # Sauvegarder automatiquement cette préférence commerçant pour ne plus jamais la répéter
     merchant_key = tx.clean_merchant.strip().lower()
     if merchant_key:
         rule = (

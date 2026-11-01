@@ -13,7 +13,7 @@
         <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-3 border-b border-gray-800 pb-4">
             <div>
                 <h1 class="text-3xl font-bold text-blue-400">AI Cashflow Routing</h1>
-                <p class="text-gray-400 text-sm">Local LLM, Vision OCR, CSV/PDF Ingestion & Saved Preferences</p>
+                <p class="text-gray-400 text-sm">Local LLM, Vision OCR, Prédiction de Solde & Préférences Mémorisées</p>
             </div>
             <div class="flex items-center gap-3">
                 <span id="prefs-saved-badge" class="text-xs px-3 py-1.5 rounded-full bg-gray-800 text-gray-400 border border-gray-700">
@@ -29,10 +29,14 @@
             <!-- Baseline Parameters Form (Auto-saved) -->
             <div class="bg-gray-800 p-6 rounded-lg shadow-lg border border-gray-700">
                 <div class="flex items-center justify-between mb-4">
-                    <h2 class="text-xl font-semibold">Paramètres Mensuels</h2>
+                    <h2 class="text-xl font-semibold">Paramètres & Compte Bancaire</h2>
                     <span class="text-xs text-blue-400 bg-blue-950/60 border border-blue-800 px-2.5 py-1 rounded">Sauvegarde auto</span>
                 </div>
                 <div class="space-y-4">
+                    <div class="bg-indigo-950/40 border border-indigo-700/60 p-3 rounded-lg">
+                        <label class="block text-xs font-semibold uppercase tracking-wide text-indigo-300">Solde Actuel du Compte en Banque (€)</label>
+                        <input type="number" id="bank-balance" value="1500" step="10" onchange="onPreferenceFieldChange()" class="w-full bg-gray-800 rounded p-2 mt-1 text-xl font-mono font-bold text-white border border-indigo-500/60 focus:border-indigo-400 outline-none">
+                    </div>
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
                             <label class="block text-sm text-gray-400">Revenu Mensuel (€)</label>
@@ -91,7 +95,7 @@
                             <p id="db-spent" class="text-lg font-mono text-red-400">€0.00</p>
                         </div>
                         <div class="bg-gray-700 p-3 rounded">
-                            <p class="text-xs text-gray-400">Épargne Verrouillée</p>
+                            <p class="text-xs text-gray-400">Épargne Verrouillée / mois</p>
                             <p id="locked-sav" class="text-lg font-mono text-blue-400">€0.00</p>
                         </div>
                     </div>
@@ -99,13 +103,73 @@
             </div>
         </div>
 
+        <!-- Future Bank Balance Predictor Section -->
+        <div class="bg-gray-800 p-6 rounded-lg shadow-lg border border-indigo-700/60 space-y-5">
+            <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-4 border-b border-gray-700 pb-4">
+                <div>
+                    <h2 class="text-xl font-semibold text-indigo-400">Simulateur & Prédiction du Solde Bancaire Futur</h2>
+                    <p class="text-xs text-gray-400">Estimez combien sera sur votre compte en banque à une date précise selon le pourcentage mis de côté.</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                    <label class="text-xs text-gray-300 font-medium">Date cible :</label>
+                    <input type="date" id="predict-target-date" onchange="runBalancePrediction()" class="bg-gray-700 rounded px-3 py-1.5 text-sm text-white border border-gray-600 focus:border-indigo-400 outline-none">
+                    <button onclick="setQuickTargetDays(30)" class="text-xs bg-gray-700 hover:bg-gray-600 px-2.5 py-1.5 rounded text-gray-200">+30j</button>
+                    <button onclick="setQuickTargetDays(90)" class="text-xs bg-gray-700 hover:bg-gray-600 px-2.5 py-1.5 rounded text-gray-200">+3 mois</button>
+                    <button onclick="setQuickTargetDays(180)" class="text-xs bg-gray-700 hover:bg-gray-600 px-2.5 py-1.5 rounded text-gray-200">+6 mois</button>
+                    <button onclick="setQuickTargetDays(365)" class="text-xs bg-gray-700 hover:bg-gray-600 px-2.5 py-1.5 rounded text-gray-200">+1 an</button>
+                </div>
+            </div>
+
+            <!-- Interactive Savings Slider -->
+            <div class="bg-gray-900/60 p-4 rounded-lg border border-gray-700 space-y-2">
+                <div class="flex justify-between text-sm">
+                    <span class="text-gray-300">Simuler le pourcentage mis de côté : <strong id="slider-savings-label" class="text-indigo-300">20%</strong></span>
+                    <span id="pred-horizon-info" class="text-xs text-gray-400"></span>
+                </div>
+                <input type="range" id="savings-slider" min="0" max="60" step="1" value="20" oninput="onSavingsSliderInput(this.value)" class="w-full accent-indigo-500 cursor-pointer">
+            </div>
+
+            <!-- Prediction KPI Cards -->
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div class="bg-indigo-950/40 border border-indigo-700/60 p-4 rounded-lg">
+                    <p class="text-xs text-indigo-300 uppercase font-semibold">Solde Estimé (Plan d'Épargne Respecté)</p>
+                    <p id="pred-target-balance" class="text-3xl font-bold font-mono text-white mt-1">€0.00</p>
+                    <p id="pred-target-sub" class="text-xs text-gray-400 mt-1">Budget max: €0.00 / jour</p>
+                </div>
+                <div class="bg-blue-950/40 border border-blue-700/60 p-4 rounded-lg">
+                    <p class="text-xs text-blue-300 uppercase font-semibold">Épargne Cumulée Mise de Côté</p>
+                    <p id="pred-saved-portion" class="text-3xl font-bold font-mono text-blue-300 mt-1">€0.00</p>
+                    <p id="pred-saved-sub" class="text-xs text-gray-400 mt-1">Générée par le % mis de côté</p>
+                </div>
+                <div class="bg-gray-900/70 border border-gray-700 p-4 rounded-lg">
+                    <p class="text-xs text-amber-300 uppercase font-semibold">Solde Estimé à Votre Rythme Réel</p>
+                    <p id="pred-real-balance" class="text-3xl font-bold font-mono text-amber-300 mt-1">€0.00</p>
+                    <p id="pred-real-sub" class="text-xs text-gray-400 mt-1">Dépense réelle moyenne: €0.00 / jour</p>
+                </div>
+            </div>
+
+            <!-- Comparison Table by Savings % -->
+            <div class="overflow-x-auto">
+                <table class="w-full text-left text-xs">
+                    <thead class="uppercase text-gray-400 border-b border-gray-700">
+                        <tr>
+                            <th class="py-2 pr-2">% Mis de Côté</th>
+                            <th class="py-2 px-2">Épargne / Mois</th>
+                            <th class="py-2 px-2">Budget / Jour</th>
+                            <th class="py-2 px-2">Épargne Cumulée à la Date Cible</th>
+                            <th class="py-2 pl-2 text-right">Solde Final du Compte en Banque</th>
+                        </tr>
+                    </thead>
+                    <tbody id="pred-tiers-body" class="divide-y divide-gray-700/70"></tbody>
+                </table>
+            </div>
+        </div>
+
         <!-- Multi-Channel Transaction Ingestion Hub -->
         <div class="bg-gray-800 p-6 rounded-lg shadow-lg border border-gray-700 space-y-5">
-            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-                <div>
-                    <h2 class="text-xl font-semibold text-green-400">Ajouter / Importer des Transactions</h2>
-                    <p class="text-xs text-gray-400">Saisie texte, export bancaire CSV, relevé PDF, ou Capture d'écran (Glisser-déposer ou <kbd class="px-1.5 py-0.5 bg-gray-700 rounded border border-gray-600 text-gray-200">Ctrl+V</kbd>)</p>
-                </div>
+            <div>
+                <h2 class="text-xl font-semibold text-green-400">Ajouter / Importer des Transactions</h2>
+                <p class="text-xs text-gray-400">Saisie texte, export bancaire CSV, relevé PDF, ou Capture d'écran (Glisser-déposer ou <kbd class="px-1.5 py-0.5 bg-gray-700 rounded border border-gray-600 text-gray-200">Ctrl+V</kbd>)</p>
             </div>
 
             <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -272,19 +336,37 @@
             }, 2500);
         }
 
+        function setQuickTargetDays(daysToAdd) {
+            const target = new Date();
+            target.setDate(target.getDate() + daysToAdd);
+            document.getElementById("predict-target-date").value = target.toISOString().split("T")[0];
+            runBalancePrediction();
+        }
+
+        function onSavingsSliderInput(val) {
+            document.getElementById("savings").value = val;
+            document.getElementById("slider-savings-label").innerText = `${val}%`;
+            onPreferenceFieldChange();
+        }
+
         window.addEventListener("DOMContentLoaded", async () => {
             const today = new Date();
             document.getElementById("day").value = today.getDate();
+
+            const defaultTarget = new Date();
+            defaultTarget.setDate(defaultTarget.getDate() + 30);
+            document.getElementById("predict-target-date").value = defaultTarget.toISOString().split("T")[0];
+
             await loadSettings();
             await Promise.all([
                 loadFixedBills(),
                 loadMerchantRules(),
                 syncBudget(),
-                loadTransactions()
+                loadTransactions(),
+                runBalancePrediction()
             ]);
         });
 
-        // Support Ctrl+V (Presse-papiers) pour coller directement une capture d'écran !
         window.addEventListener("paste", async (event) => {
             const items = (event.clipboardData || event.originalEvent?.clipboardData)?.items;
             if (!items) return;
@@ -306,8 +388,11 @@
                 const res = await fetch(`${API_BASE}/settings`);
                 if (res.ok) {
                     const s = await res.json();
+                    document.getElementById("bank-balance").value = s.current_bank_balance ?? 1500;
                     document.getElementById("income").value = s.monthly_income;
                     document.getElementById("savings").value = s.savings_target_percent;
+                    document.getElementById("savings-slider").value = s.savings_target_percent;
+                    document.getElementById("slider-savings-label").innerText = `${s.savings_target_percent}%`;
                     document.getElementById("fixed").value = s.fixed_bills;
                     document.getElementById("llm-model").value = s.preferred_llm_model || "gemma2:2b";
                     document.getElementById("vision-model").value = s.preferred_vision_model || "qwen3.5:9b";
@@ -318,9 +403,14 @@
         }
 
         async function onPreferenceFieldChange() {
+            const savVal = parseFloat(document.getElementById("savings").value || "20");
+            document.getElementById("savings-slider").value = savVal;
+            document.getElementById("slider-savings-label").innerText = `${savVal}%`;
+
             const payload = {
+                current_bank_balance: parseFloat(document.getElementById("bank-balance").value || "0"),
                 monthly_income: parseFloat(document.getElementById("income").value || "2000"),
-                savings_target_percent: parseFloat(document.getElementById("savings").value || "20"),
+                savings_target_percent: savVal,
                 fixed_bills: parseFloat(document.getElementById("fixed").value || "0"),
                 preferred_llm_model: document.getElementById("llm-model").value.trim() || "gemma2:2b",
                 preferred_vision_model: document.getElementById("vision-model").value.trim() || "qwen3.5:9b"
@@ -333,10 +423,74 @@
                 });
                 if (res.ok) {
                     flashSavedBadge("✓ Préférences enregistrées automatiquement");
-                    await syncBudget();
+                    await Promise.all([syncBudget(), runBalancePrediction()]);
                 }
             } catch (e) {
                 console.error("Failed to save settings:", e);
+            }
+        }
+
+        // ====================================================================
+        // SIMULATEUR & PRÉDICTION DU SOLDE BANCAIRE FUTUR
+        // ====================================================================
+        async function runBalancePrediction() {
+            const targetDate = document.getElementById("predict-target-date").value;
+            if (!targetDate) return;
+
+            const payload = {
+                current_bank_balance: parseFloat(document.getElementById("bank-balance").value || "0"),
+                target_date: targetDate,
+                monthly_income: parseFloat(document.getElementById("income").value || "2000"),
+                savings_target_percent: parseFloat(document.getElementById("savings").value || "20"),
+                fixed_bills: parseFloat(document.getElementById("fixed").value || "0"),
+                current_day: parseInt(document.getElementById("day").value || "1", 10)
+            };
+
+            try {
+                const res = await fetch(`${API_BASE}/budget/predict-balance`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(payload)
+                });
+                if (!res.ok) return;
+                const pred = await res.json();
+
+                document.getElementById("pred-horizon-info").innerText =
+                    `Horizon : ${pred.days_until_target} jour(s) • ${pred.paydays_crossed} cycle(s) de paie traversé(s)`;
+
+                document.getElementById("pred-target-balance").innerText =
+                    `€${pred.projected_balance_target_plan.toFixed(2)}`;
+                document.getElementById("pred-target-sub").innerText =
+                    `En respectant €${pred.target_daily_allowance.toFixed(2)} / jour de dépenses variables`;
+
+                document.getElementById("pred-saved-portion").innerText =
+                    `+€${pred.cumulative_savings_set_aside.toFixed(2)}`;
+                document.getElementById("pred-saved-sub").innerText =
+                    `Mis de côté d'ici le ${pred.target_date} (${pred.savings_target_percent}%)`;
+
+                document.getElementById("pred-real-balance").innerText =
+                    `€${pred.projected_balance_real_pace.toFixed(2)}`;
+                document.getElementById("pred-real-sub").innerText =
+                    `Basé sur votre moyenne réelle : €${pred.real_daily_burn_rate.toFixed(2)} / jour`;
+
+                const tbody = document.getElementById("pred-tiers-body");
+                tbody.innerHTML = "";
+                pred.comparison_tiers.forEach(tier => {
+                    const isSelected = Math.abs(tier.savings_percent - pred.savings_target_percent) < 0.1;
+                    const tr = document.createElement("tr");
+                    tr.className = isSelected ? "bg-indigo-950/60 font-semibold text-indigo-200" : "text-gray-300";
+
+                    tr.innerHTML = `
+                        <td class="py-2 pr-2 font-mono">${tier.savings_percent.toFixed(0)}% ${isSelected ? "★" : ""}</td>
+                        <td class="py-2 px-2 font-mono text-blue-300">€${tier.monthly_savings_amount.toFixed(2)}/mois</td>
+                        <td class="py-2 px-2 font-mono">€${tier.daily_allowance.toFixed(2)}/jour</td>
+                        <td class="py-2 px-2 font-mono text-green-300">+€${tier.projected_saved_portion.toFixed(2)}</td>
+                        <td class="py-2 pl-2 text-right font-mono text-white">€${tier.projected_bank_balance.toFixed(2)}</td>
+                    `;
+                    tbody.appendChild(tr);
+                });
+            } catch (e) {
+                console.error("Prediction error:", e);
             }
         }
 
@@ -415,7 +569,7 @@
                     amtEl.value = "";
                     await loadSettings();
                     await loadFixedBills();
-                    await syncBudget();
+                    await Promise.all([syncBudget(), runBalancePrediction()]);
                     flashSavedBadge("✓ Charge fixe mémorisée");
                 }
             } catch (e) {
@@ -431,7 +585,7 @@
             });
             await loadSettings();
             await loadFixedBills();
-            await syncBudget();
+            await Promise.all([syncBudget(), runBalancePrediction()]);
             flashSavedBadge("✓ Charges fixes mises à jour");
         }
 
@@ -439,7 +593,7 @@
             await fetch(`${API_BASE}/fixed-bills/${id}`, { method: "DELETE" });
             await loadSettings();
             await loadFixedBills();
-            await syncBudget();
+            await Promise.all([syncBudget(), runBalancePrediction()]);
             flashSavedBadge("✓ Charge fixe supprimée");
         }
 
@@ -582,8 +736,7 @@
                 statusEl.innerText = `✓ ${result.imported_count} transaction(s) importée(s) depuis ${result.source_type.toUpperCase()}${notesStr}`;
                 statusEl.className = "text-sm text-green-400 min-h-[1.25rem]";
 
-                await syncBudget();
-                await loadTransactions();
+                await Promise.all([syncBudget(), loadTransactions(), runBalancePrediction()]);
             } catch (error) {
                 console.error("File ingestion error:", error);
                 statusEl.innerText = `Erreur d'import : ${error.message}`;
@@ -647,7 +800,7 @@
                 });
                 if (res.ok) {
                     flashSavedBadge("✓ Coût d'événement mémorisé");
-                    await syncBudget();
+                    await Promise.all([syncBudget(), runBalancePrediction()]);
                 }
             } catch (e) {
                 console.error("Failed to update event cost:", e);
@@ -781,7 +934,7 @@
                 });
                 if (res.ok) {
                     flashSavedBadge("✓ Préférence commerçant mémorisée");
-                    await Promise.all([syncBudget(), loadTransactions(), loadMerchantRules()]);
+                    await Promise.all([syncBudget(), loadTransactions(), loadMerchantRules(), runBalancePrediction()]);
                 }
             } catch (e) {
                 console.error("Failed to update transaction:", e);
@@ -794,7 +947,7 @@
                     method: "DELETE"
                 });
                 if (res.ok) {
-                    await Promise.all([syncBudget(), loadTransactions()]);
+                    await Promise.all([syncBudget(), loadTransactions(), runBalancePrediction()]);
                 }
             } catch (e) {
                 console.error("Failed to delete transaction:", e);
@@ -835,7 +988,7 @@
                 inputEl.value = "";
                 dateEl.value = "";
 
-                await Promise.all([syncBudget(), loadTransactions()]);
+                await Promise.all([syncBudget(), loadTransactions(), runBalancePrediction()]);
             } catch (error) {
                 console.error("Error classifying transaction:", error);
                 statusEl.innerText = `Erreur : ${error.message}`;
