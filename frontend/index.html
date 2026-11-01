@@ -120,6 +120,11 @@
                         body: JSON.stringify(payload)
                     });
 
+                    if(!response.ok){
+                      const errorData = await response.json()
+                      throw new Error(errorData.detail || `HTTP error! status: ${response.status}`);
+                    }
+
                     const data = await response.json();
                     const budget = data.recalculated_budget;
 
@@ -127,10 +132,7 @@
                     document.getElementById('daily-limit').innerText = `€${budget.daily_liquid_limit.toFixed(2)}`;
                     document.getElementById('rem-pool').innerText = `€${budget.remaining_liquid_pool.toFixed(2)}`;
                     document.getElementById('locked-sav').innerText = `€${budget.total_savings_amount.toFixed(2)}`;
-
-                    // If you added database_spent_total to your schema earlier, uncomment the next line:
-                    // document.getElementById('db-spent').innerText = `€${budget.database_spent_total.toFixed(2)}`;
-
+                    document.getElementById('db-spent').innerText = `€${budget.database_spent_total.toFixed(2)}`; // Décommenté
                     document.getElementById('cal-reserves').innerText = `€${data.total_event_reserves.toFixed(2)}`;
                 } catch (error) {
                     console.error("Error syncing budget:", error);
@@ -155,6 +157,11 @@
                         body: JSON.stringify({ raw_text: rawText })
                     });
 
+                    if (!response.ok) {
+                        const errorData = await response.json();
+                        throw new Error(errorData.detail || `HTTP error! status: ${response.status}`);
+                    }
+
                     const aiResult = await response.json();
                     statusEl.innerText = `Saved! ${aiResult.clean_merchant} - €${aiResult.amount} (${aiResult.category})`;
                     statusEl.className = "text-sm text-green-400 mt-2 h-5";
@@ -165,7 +172,7 @@
 
                 } catch (error) {
                     console.error("Error classifying transaction:", error);
-                    statusEl.innerText = "Error reaching LLM.";
+                    statusEl.innerText = `Error: ${error.message}`;
                     statusEl.className = "text-sm text-red-400 mt-2 h-5";
                 }
             }

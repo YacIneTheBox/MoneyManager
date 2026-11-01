@@ -23,11 +23,11 @@ class LLMService:
         RAW TRANSACTION: "{raw_transaction}"
 
         RULES:
-        1. Output MUST be strictly valid JSON. Do not include any markdown formatting (no ```json), no explanations, and no extra text.
-        2. 'clean_merchant': Extract only the core merchant name (e.g., "Uber", "Carrefour", "Netflix"). Remove dates, transaction IDs, or locations.
-        3. 'amount': Extract the numeric value ONLY. Convert commas to dots, and remove any currency symbols (€, $, etc.). It must be a float (e.g., 24.50).
+        1. Output MUST be strictly valid JSON.
+        2. 'clean_merchant': Extract only the core merchant name.
+        3. 'amount': Extract the numeric value ONLY. MUST BE A POSITIVE FLOAT (Absolute value). Convert commas to dots, remove currency symbols.
         4. 'category': Choose EXACTLY ONE from this list: ["Dining", "Groceries", "Transport", "Utilities", "Entertainment", "Other"].
-        5. 'is_recurring': Infer if this is likely a subscription or regular payment (e.g., Netflix, Spotify, Loyers) -> true or false.
+        5. 'is_recurring': Infer if this is likely a subscription or regular payment -> true or false.
 
         EXPECTED JSON STRUCTURE:
         {{

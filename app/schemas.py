@@ -1,3 +1,4 @@
+from typing import Literal, Optional
 from pydantic import BaseModel, Field
 from typing import Optional, List
 from datetime import date
@@ -26,8 +27,8 @@ class TransactionClassifyRequest(BaseModel):
 # 4. Expected AI Output
 class TransactionClassifiedResponse(BaseModel):
     clean_merchant: str
-    amount: Optional[float] = None
-    category: str
+    amount: float # Retirer Optional[float] = None
+    category: Literal["Dining", "Groceries", "Transport", "Utilities", "Entertainment", "Other"]
     is_recurring: bool
 
 class UpcomingEvent(BaseModel):

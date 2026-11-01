@@ -2,6 +2,8 @@ from fastapi import FastAPI, HTTPException, Depends
 from sqlalchemy.orm import Session
 from datetime import date
 from fastapi.middleware.cors import CORSMiddleware
+import asyncio
+import calendar
 
 # 1. Import all necessary schemas
 from app.schemas import (
@@ -85,18 +87,21 @@ async def classify_transaction(
 async def sync_calendar_budget(base_payload: BudgetCalculationRequest, db: Session = Depends(get_db)):
     try:
         today = date.today()
-        ref_date = date(today.year, today.month, base_payload.current_day)
 
-        # 1. Calcul automatique des dépenses passées depuis SQLite
+        # FIX: Empêcher le crash ValueError pour les mois courts
+        max_days = calendar.monthrange(today.year, today.month)[1]
+        safe_day = min(base_payload.current_day, max_days)
+        ref_date = date(today.year, today.month, safe_day)
+
         base_payload.already_spent_liquid = BudgetEngine.get_monthly_spent_liquid(db, today)
-
-        # 2. Événements futurs via calendrier
         upcoming_events = calendar_service.extract_month_events(ref_date)
 
-        # 3. Estimation LLM des coûts futurs
+        # FIX: Paralléliser les appels LLM pour la vitesse
+        estimation_tasks = [llm_service.estimate_event_cost(event.title) for event in upcoming_events]
+        estimated_costs = await asyncio.gather(*estimation_tasks)
+
         total_reserves = 0.0
-        for event in upcoming_events:
-            cost = await llm_service.estimate_event_cost(event.title)
+        for event, cost in zip(upcoming_events, estimated_costs):
             event.estimated_cost = cost
             total_reserves += cost
 
