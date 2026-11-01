@@ -1,18 +1,21 @@
-import os
 from datetime import date, datetime
+from pathlib import Path
+from typing import Union
 from icalendar import Calendar
-from icalendar.cal import event
 from app.schemas import UpcomingEvent
 
+BASE_DIR = Path(__file__).resolve().parent.parent.parent
+DEFAULT_ICS_PATH = BASE_DIR / "my_calendar.ics"
+
+
 class CalendarService:
-    def __init__(self, ics_file_path: str = "my_calendar.ics"):
-        self.ics_file_path = ics_file_path
+    def __init__(self, ics_file_path: Union[str, Path] = DEFAULT_ICS_PATH):
+        self.ics_file_path = Path(ics_file_path)
 
     def _read_ics(self) -> bytes:
-        if not os.path.exists(self.ics_file_path):
+        if not self.ics_file_path.exists():
             return b""
-        with open(self.ics_file_path, "rb") as f:
-            return f.read()
+        return self.ics_file_path.read_bytes()
 
     def extract_month_events(self, reference_date: date) -> list[UpcomingEvent]:
         raw_data = self._read_ics()
@@ -22,42 +25,40 @@ class CalendarService:
         cal = Calendar.from_ical(raw_data)
         extracted: list[UpcomingEvent] = []
 
-        """
-        TODO (CHALLENGE 1 - CALENDAR LOGIC):
-        1. Loop over components using: `for component in cal.walk('VEVENT'):`
-        2. Extract title: `summary = str(component.get('summary', ''))`
-        3. Extract the date: `dtstart = component.get('dtstart')`
-           Notice: `dtstart.dt` can be either a `datetime` or a `date` object.
-           Normalize it to a pure `date` object (if isinstance(event_dt, datetime): event_dt = event_dt.date()).
-        4. FILTER RULES:
-           - The event must happen ON or AFTER `reference_date` (event_dt >= reference_date).
-           - The event must happen within the same month and year as `reference_date`
-             (event_dt.month == reference_date.month and event_dt.year == reference_date.year).
-        5. If valid, append `UpcomingEvent(title=summary, date=event_dt, estimated_cost=0.0)` to `extracted`.
-        """
+        for component in cal.walk("VEVENT"):
+            summary = str(component.get("summary", "")).strip()
+            if not summary:
+                continue
 
-        # --- Your loop and extraction here ---
-        for component in cal.walk('VEVENT'):
-                    summary = str(component.get('summary', ''))
+            dtstart_prop = component.get("dtstart")
+            if not dtstart_prop:
+                continue
 
-                    # icalendar wraps the date, we must call .dt to get the python object
-                    dtstart_prop = component.get('dtstart')
-                    if not dtstart_prop:
-                        continue
+            event_dt = dtstart_prop.dt
+            if isinstance(event_dt, datetime):
+                event_dt = event_dt.date()
 
-                    event_dt = dtstart_prop.dt
+            dtend_prop = component.get("dtend")
+            event_end_dt = event_dt
+            if dtend_prop:
+                event_end_dt = dtend_prop.dt
+                if isinstance(event_end_dt, datetime):
+                    event_end_dt = event_end_dt.date()
 
-                    if isinstance(event_dt, datetime):
-                        event_dt = event_dt.date()
+            # Inclure les événements qui commencent à partir de reference_date (ou toujours en cours) dans ce mois
+            is_in_target_month = (
+                event_dt.year == reference_date.year and event_dt.month == reference_date.month
+            )
+            is_upcoming_or_ongoing = event_dt >= reference_date or event_end_dt > reference_date
 
-                    # Filter: must be same month/year AND on or after the reference_date
-                    if (event_dt.month == reference_date.month and
-                        event_dt.year == reference_date.year and
-                        event_dt >= reference_date):
+            if is_in_target_month and is_upcoming_or_ongoing:
+                extracted.append(
+                    UpcomingEvent(
+                        title=summary,
+                        date=event_dt,
+                        estimated_cost=0.0,
+                    )
+                )
 
-                        extracted.append(UpcomingEvent(
-                            title=summary,
-                            date=event_dt,
-                            estimated_cost=0.0
-                        ))
+        extracted.sort(key=lambda e: e.date)
         return extracted

@@ -1,18 +1,21 @@
+from pathlib import Path
 from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker, declarative_base
+from sqlalchemy.orm import sessionmaker, DeclarativeBase
 
-# Creates a local file named 'budget.db' in your root folder
-SQLALCHEMY_DATABASE_URL = "sqlite:///./budget.db"
+BASE_DIR = Path(__file__).resolve().parent.parent
+DB_PATH = BASE_DIR / "budget.db"
+SQLALCHEMY_DATABASE_URL = f"sqlite:///{DB_PATH}"
 
-# connect_args={"check_same_thread": False} is required for SQLite in FastAPI
 engine = create_engine(
     SQLALCHEMY_DATABASE_URL, connect_args={"check_same_thread": False}
 )
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
-Base = declarative_base()
 
-# Dependency to inject the DB session into FastAPI routes
+class Base(DeclarativeBase):
+    pass
+
+
 def get_db():
     db = SessionLocal()
     try:

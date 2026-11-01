@@ -8,11 +8,14 @@
 </head>
 <body class="bg-gray-900 text-gray-100 p-8 font-sans selection:bg-blue-500">
 
-    <div class="max-w-4xl mx-auto space-y-8">
+    <div class="max-w-5xl mx-auto space-y-8">
         <!-- Header -->
-        <div>
-            <h1 class="text-3xl font-bold text-blue-400">AI Cashflow Routing</h1>
-            <p class="text-gray-400">Local LLM & Calendar-Aware Budgeting</p>
+        <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-2">
+            <div>
+                <h1 class="text-3xl font-bold text-blue-400">AI Cashflow Routing</h1>
+                <p class="text-gray-400">Local LLM & Calendar-Aware Budgeting</p>
+            </div>
+            <div id="sync-banner" class="hidden text-sm px-4 py-2 rounded border"></div>
         </div>
 
         <div class="grid grid-cols-1 md:grid-cols-2 gap-8">
@@ -23,19 +26,19 @@
                 <div class="space-y-4">
                     <div>
                         <label class="block text-sm text-gray-400">Monthly Income (€)</label>
-                        <input type="number" id="income" value="2000" class="w-full bg-gray-700 rounded p-2 mt-1 text-white border border-gray-600 focus:border-blue-500 outline-none">
+                        <input type="number" id="income" value="2000" min="1" step="10" class="w-full bg-gray-700 rounded p-2 mt-1 text-white border border-gray-600 focus:border-blue-500 outline-none">
                     </div>
                     <div>
                         <label class="block text-sm text-gray-400">Savings Target (%)</label>
-                        <input type="number" id="savings" value="20" class="w-full bg-gray-700 rounded p-2 mt-1 text-white border border-gray-600 focus:border-blue-500 outline-none">
+                        <input type="number" id="savings" value="20" min="0" max="100" step="1" class="w-full bg-gray-700 rounded p-2 mt-1 text-white border border-gray-600 focus:border-blue-500 outline-none">
                     </div>
                     <div>
                         <label class="block text-sm text-gray-400">Fixed Bills (€)</label>
-                        <input type="number" id="fixed" value="800" class="w-full bg-gray-700 rounded p-2 mt-1 text-white border border-gray-600 focus:border-blue-500 outline-none">
+                        <input type="number" id="fixed" value="800" min="0" step="10" class="w-full bg-gray-700 rounded p-2 mt-1 text-white border border-gray-600 focus:border-blue-500 outline-none">
                     </div>
                     <div>
                         <label class="block text-sm text-gray-400">Current Day of Month</label>
-                        <input type="number" id="day" value="1" class="w-full bg-gray-700 rounded p-2 mt-1 text-white border border-gray-600 focus:border-blue-500 outline-none">
+                        <input type="number" id="day" value="1" min="1" max="31" class="w-full bg-gray-700 rounded p-2 mt-1 text-white border border-gray-600 focus:border-blue-500 outline-none">
                     </div>
                     <button onclick="syncBudget()" class="w-full bg-blue-600 hover:bg-blue-500 text-white font-bold py-2 px-4 rounded transition">
                         Calculate & Sync Calendar
@@ -76,106 +79,358 @@
         <!-- Transaction Input -->
         <div class="bg-gray-800 p-6 rounded-lg shadow-lg border border-gray-700">
             <h2 class="text-xl font-semibold mb-2">Log New Transaction</h2>
-            <div class="flex gap-4">
-                <input type="text" id="tx-input" placeholder="e.g., CB 10/10 DECATHLON PARIS - 120.50 EUR" class="flex-1 bg-gray-700 rounded p-2 text-white border border-gray-600 focus:border-blue-500 outline-none">
+            <div class="flex flex-col md:flex-row gap-4">
+                <input type="text" id="tx-input" placeholder="e.g., CB 26/10 DECATHLON PARIS - 120.50 EUR" class="flex-1 bg-gray-700 rounded p-2 text-white border border-gray-600 focus:border-blue-500 outline-none">
+                <input type="date" id="tx-date" title="Optional date override (auto-extracted from text if omitted)" class="bg-gray-700 rounded p-2 text-white border border-gray-600 focus:border-blue-500 outline-none">
                 <button onclick="logTransaction()" class="bg-green-600 hover:bg-green-500 text-white font-bold py-2 px-6 rounded transition">
                     Classify via LLM
                 </button>
             </div>
-            <p id="tx-status" class="text-sm text-gray-400 mt-2 h-5"></p>
+            <p id="tx-status" class="text-sm text-gray-400 mt-2 min-h-[1.25rem]"></p>
+        </div>
+
+        <!-- Upcoming Calendar Events & Transactions History -->
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-8">
+            <!-- Upcoming Events -->
+            <div class="bg-gray-800 p-6 rounded-lg shadow-lg border border-gray-700">
+                <h2 class="text-xl font-semibold mb-3 text-purple-400">Upcoming Calendar Events</h2>
+                <div id="events-list" class="space-y-3 text-sm text-gray-300">
+                    <p class="text-gray-500 italic">Click "Calculate & Sync Calendar" to load events.</p>
+                </div>
+            </div>
+
+            <!-- Transactions Table -->
+            <div class="lg:col-span-2 bg-gray-800 p-6 rounded-lg shadow-lg border border-gray-700">
+                <div class="flex items-center justify-between mb-3">
+                    <h2 class="text-xl font-semibold text-blue-300">Recorded Transactions</h2>
+                    <button onclick="loadTransactions()" class="text-xs bg-gray-700 hover:bg-gray-600 px-3 py-1 rounded text-gray-300">
+                        Refresh
+                    </button>
+                </div>
+                <div class="overflow-x-auto">
+                    <table class="w-full text-left text-sm">
+                        <thead class="text-xs uppercase text-gray-400 border-b border-gray-700">
+                            <tr>
+                                <th class="py-2 pr-2">Date</th>
+                                <th class="py-2 px-2">Merchant</th>
+                                <th class="py-2 px-2">Category</th>
+                                <th class="py-2 px-2">Amount</th>
+                                <th class="py-2 px-2 text-center" title="Excluded from variable liquid spending">Fixed/Rec.</th>
+                                <th class="py-2 pl-2 text-right">Action</th>
+                            </tr>
+                        </thead>
+                        <tbody id="tx-table-body" class="divide-y divide-gray-700"></tbody>
+                    </table>
+                </div>
+            </div>
         </div>
 
     </div>
 
     <script>
-            const API_BASE = "http://localhost:8000";
+        const API_BASE = window.location.protocol.startsWith("http") && window.location.port === "8000"
+            ? ""
+            : "http://localhost:8000";
 
-            // 1. AUTO-FILL CURRENT DAY ON PAGE LOAD
-            window.addEventListener('DOMContentLoaded', () => {
-                const today = new Date();
-                document.getElementById('day').value = today.getDate();
+        const CATEGORIES = [
+            "Dining",
+            "Groceries",
+            "Transport",
+            "Utilities",
+            "Entertainment",
+            "Shopping",
+            "Health",
+            "Subscriptions",
+            "Other"
+        ];
+
+        function formatApiError(errorData, status) {
+            if (!errorData) return `HTTP error! status: ${status}`;
+            if (typeof errorData.detail === "string") return errorData.detail;
+            if (Array.isArray(errorData.detail)) {
+                return errorData.detail
+                    .map(err => `${(err.loc || []).slice(-1)[0] || "field"}: ${err.msg}`)
+                    .join(", ");
+            }
+            return JSON.stringify(errorData.detail || errorData);
+        }
+
+        function showBanner(message, isError = false) {
+            const banner = document.getElementById("sync-banner");
+            banner.innerText = message;
+            banner.className = isError
+                ? "text-sm px-4 py-2 rounded border bg-red-900/40 border-red-600 text-red-300"
+                : "text-sm px-4 py-2 rounded border bg-green-900/40 border-green-600 text-green-300";
+        }
+
+        window.addEventListener("DOMContentLoaded", async () => {
+            const today = new Date();
+            document.getElementById("day").value = today.getDate();
+            await loadSettings();
+            await syncBudget();
+            await loadTransactions();
+        });
+
+        async function loadSettings() {
+            try {
+                const res = await fetch(`${API_BASE}/settings`);
+                if (res.ok) {
+                    const settings = await res.json();
+                    document.getElementById("income").value = settings.monthly_income;
+                    document.getElementById("savings").value = settings.savings_target_percent;
+                    document.getElementById("fixed").value = settings.fixed_bills;
+                }
+            } catch (e) {
+                console.warn("Could not load saved settings:", e);
+            }
+        }
+
+        function renderEvents(events) {
+            const container = document.getElementById("events-list");
+            if (!events || events.length === 0) {
+                container.innerHTML = `<p class="text-gray-500 italic">No upcoming events for the rest of this month.</p>`;
+                return;
+            }
+            container.innerHTML = "";
+            events.forEach(ev => {
+                const row = document.createElement("div");
+                row.className = "flex items-center justify-between bg-gray-700/60 p-2.5 rounded border border-gray-600";
+
+                const info = document.createElement("div");
+                const titleEl = document.createElement("p");
+                titleEl.className = "font-medium text-white";
+                titleEl.textContent = ev.title;
+                const dateEl = document.createElement("p");
+                dateEl.className = "text-xs text-gray-400";
+                dateEl.textContent = ev.date;
+                info.appendChild(titleEl);
+                info.appendChild(dateEl);
+
+                const costWrap = document.createElement("div");
+                costWrap.className = "flex items-center gap-1";
+                const euroSpan = document.createElement("span");
+                euroSpan.className = "text-gray-400 text-xs";
+                euroSpan.textContent = "€";
+
+                const costInput = document.createElement("input");
+                costInput.type = "number";
+                costInput.min = "0";
+                costInput.step = "1";
+                costInput.value = Number(ev.estimated_cost).toFixed(2);
+                costInput.className = "w-20 bg-gray-800 text-right text-sm rounded px-2 py-1 border border-gray-600 text-white";
+                costInput.onchange = () => updateEventCost(ev.title, parseFloat(costInput.value || "0"));
+
+                costWrap.appendChild(euroSpan);
+                costWrap.appendChild(costInput);
+
+                row.appendChild(info);
+                row.appendChild(costWrap);
+                container.appendChild(row);
             });
+        }
 
-            async function syncBudget() {
-                // 2. AUTO-CALCULATE DAYS IN CURRENT MONTH
-                const now = new Date();
-                // Passing 0 as the day returns the last day of the previous month.
-                // So we target the next month (now.getMonth() + 1) and ask for day 0.
-                const totalDaysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
-
-                const payload = {
-                    monthly_income: parseFloat(document.getElementById('income').value),
-                    savings_target_percent: parseFloat(document.getElementById('savings').value),
-                    fixed_bills: parseFloat(document.getElementById('fixed').value),
-                    current_day: parseInt(document.getElementById('day').value), // Still reads the input, allowing manual override
-                    days_in_month: totalDaysInMonth, // Replaced the hardcoded 30
-                    already_spent_liquid: 0.0,
-                    upcoming_event_reserves: 0.0
-                };
-
-                try {
-                    const response = await fetch(`${API_BASE}/budget/sync-calendar`, {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify(payload)
-                    });
-
-                    if(!response.ok){
-                      const errorData = await response.json()
-                      throw new Error(errorData.detail || `HTTP error! status: ${response.status}`);
-                    }
-
-                    const data = await response.json();
-                    const budget = data.recalculated_budget;
-
-                    // Update DOM elements
-                    document.getElementById('daily-limit').innerText = `€${budget.daily_liquid_limit.toFixed(2)}`;
-                    document.getElementById('rem-pool').innerText = `€${budget.remaining_liquid_pool.toFixed(2)}`;
-                    document.getElementById('locked-sav').innerText = `€${budget.total_savings_amount.toFixed(2)}`;
-                    document.getElementById('db-spent').innerText = `€${budget.database_spent_total.toFixed(2)}`; // Décommenté
-                    document.getElementById('cal-reserves').innerText = `€${data.total_event_reserves.toFixed(2)}`;
-                } catch (error) {
-                    console.error("Error syncing budget:", error);
-                    alert("Failed to connect to backend. Is Uvicorn running?");
+        async function updateEventCost(title, estimatedCost) {
+            try {
+                const res = await fetch(`${API_BASE}/events/cost`, {
+                    method: "PUT",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ title, estimated_cost: Math.max(0, estimatedCost) })
+                });
+                if (res.ok) {
+                    await syncBudget();
                 }
+            } catch (e) {
+                console.error("Failed to update event cost:", e);
+            }
+        }
+
+        async function syncBudget() {
+            const now = new Date();
+            const totalDaysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+
+            const payload = {
+                monthly_income: parseFloat(document.getElementById("income").value),
+                savings_target_percent: parseFloat(document.getElementById("savings").value),
+                fixed_bills: parseFloat(document.getElementById("fixed").value),
+                current_day: parseInt(document.getElementById("day").value, 10),
+                days_in_month: totalDaysInMonth,
+                already_spent_liquid: 0.0,
+                upcoming_event_reserves: 0.0
+            };
+
+            try {
+                const response = await fetch(`${API_BASE}/budget/sync-calendar`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(payload)
+                });
+
+                if (!response.ok) {
+                    const errorData = await response.json().catch(() => null);
+                    throw new Error(formatApiError(errorData, response.status));
+                }
+
+                const data = await response.json();
+                const budget = data.recalculated_budget;
+
+                document.getElementById("daily-limit").innerText = `€${budget.daily_liquid_limit.toFixed(2)}`;
+                document.getElementById("rem-pool").innerText = `€${budget.remaining_liquid_pool.toFixed(2)}`;
+                document.getElementById("locked-sav").innerText = `€${budget.total_savings_amount.toFixed(2)}`;
+                document.getElementById("db-spent").innerText = `€${budget.database_spent_total.toFixed(2)}`;
+                document.getElementById("cal-reserves").innerText = `€${data.total_event_reserves.toFixed(2)}`;
+
+                renderEvents(data.events_found);
+                showBanner("Budget & calendar synced", false);
+            } catch (error) {
+                console.error("Error syncing budget:", error);
+                showBanner(`Sync error: ${error.message}`, true);
+            }
+        }
+
+        async function loadTransactions() {
+            const tbody = document.getElementById("tx-table-body");
+            try {
+                const res = await fetch(`${API_BASE}/transactions`);
+                if (!res.ok) return;
+                const transactions = await res.json();
+                tbody.innerHTML = "";
+
+                if (transactions.length === 0) {
+                    tbody.innerHTML = `<tr><td colspan="6" class="py-4 text-center text-gray-500 italic">No transactions recorded yet.</td></tr>`;
+                    return;
+                }
+
+                transactions.forEach(tx => {
+                    const tr = document.createElement("tr");
+
+                    const tdDate = document.createElement("td");
+                    tdDate.className = "py-2 pr-2 font-mono text-xs text-gray-400";
+                    tdDate.textContent = tx.date;
+
+                    const tdMerchant = document.createElement("td");
+                    tdMerchant.className = "py-2 px-2 font-medium text-white";
+                    tdMerchant.textContent = tx.clean_merchant;
+                    tdMerchant.title = tx.raw_text;
+
+                    const tdCategory = document.createElement("td");
+                    tdCategory.className = "py-2 px-2";
+                    const select = document.createElement("select");
+                    select.className = "bg-gray-700 text-xs rounded px-2 py-1 border border-gray-600 text-gray-200";
+                    CATEGORIES.forEach(cat => {
+                        const opt = document.createElement("option");
+                        opt.value = cat;
+                        opt.textContent = cat;
+                        if (cat === tx.category) opt.selected = true;
+                        select.appendChild(opt);
+                    });
+                    select.onchange = () => patchTransaction(tx.id, { category: select.value });
+                    tdCategory.appendChild(select);
+
+                    const tdAmount = document.createElement("td");
+                    tdAmount.className = "py-2 px-2 font-mono text-red-300";
+                    tdAmount.textContent = `€${Number(tx.amount).toFixed(2)}`;
+
+                    const tdRec = document.createElement("td");
+                    tdRec.className = "py-2 px-2 text-center";
+                    const checkbox = document.createElement("input");
+                    checkbox.type = "checkbox";
+                    checkbox.checked = Boolean(tx.is_recurring);
+                    checkbox.onchange = () => patchTransaction(tx.id, { is_recurring: checkbox.checked });
+                    tdRec.appendChild(checkbox);
+
+                    const tdAction = document.createElement("td");
+                    tdAction.className = "py-2 pl-2 text-right";
+                    const delBtn = document.createElement("button");
+                    delBtn.className = "text-xs text-red-400 hover:text-red-300 px-2 py-1";
+                    delBtn.textContent = "Delete";
+                    delBtn.onclick = () => deleteTransaction(tx.id);
+                    tdAction.appendChild(delBtn);
+
+                    tr.appendChild(tdDate);
+                    tr.appendChild(tdMerchant);
+                    tr.appendChild(tdCategory);
+                    tr.appendChild(tdAmount);
+                    tr.appendChild(tdRec);
+                    tr.appendChild(tdAction);
+                    tbody.appendChild(tr);
+                });
+            } catch (e) {
+                console.error("Error loading transactions:", e);
+            }
+        }
+
+        async function patchTransaction(id, updates) {
+            try {
+                const res = await fetch(`${API_BASE}/transactions/${id}`, {
+                    method: "PATCH",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(updates)
+                });
+                if (res.ok) {
+                    await syncBudget();
+                    await loadTransactions();
+                }
+            } catch (e) {
+                console.error("Failed to update transaction:", e);
+            }
+        }
+
+        async function deleteTransaction(id) {
+            try {
+                const res = await fetch(`${API_BASE}/transactions/${id}`, {
+                    method: "DELETE"
+                });
+                if (res.ok) {
+                    await syncBudget();
+                    await loadTransactions();
+                }
+            } catch (e) {
+                console.error("Failed to delete transaction:", e);
+            }
+        }
+
+        async function logTransaction() {
+            const inputEl = document.getElementById("tx-input");
+            const dateEl = document.getElementById("tx-date");
+            const statusEl = document.getElementById("tx-status");
+            const rawText = inputEl.value.trim();
+
+            if (!rawText) return;
+
+            statusEl.innerText = "LLM is analyzing...";
+            statusEl.className = "text-sm text-yellow-400 mt-2 min-h-[1.25rem]";
+
+            const bodyPayload = { raw_text: rawText };
+            if (dateEl.value) {
+                bodyPayload.transaction_date = dateEl.value;
             }
 
-            async function logTransaction() {
-                const inputEl = document.getElementById('tx-input');
-                const statusEl = document.getElementById('tx-status');
-                const rawText = inputEl.value.trim();
+            try {
+                const response = await fetch(`${API_BASE}/transactions/classify`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(bodyPayload)
+                });
 
-                if (!rawText) return;
-
-                statusEl.innerText = "LLM is analyzing...";
-                statusEl.className = "text-sm text-yellow-400 mt-2 h-5";
-
-                try {
-                    const response = await fetch(`${API_BASE}/transactions/classify`, {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ raw_text: rawText })
-                    });
-
-                    if (!response.ok) {
-                        const errorData = await response.json();
-                        throw new Error(errorData.detail || `HTTP error! status: ${response.status}`);
-                    }
-
-                    const aiResult = await response.json();
-                    statusEl.innerText = `Saved! ${aiResult.clean_merchant} - €${aiResult.amount} (${aiResult.category})`;
-                    statusEl.className = "text-sm text-green-400 mt-2 h-5";
-                    inputEl.value = "";
-
-                    // Automatically recalculate budget after a new transaction is logged
-                    syncBudget();
-
-                } catch (error) {
-                    console.error("Error classifying transaction:", error);
-                    statusEl.innerText = `Error: ${error.message}`;
-                    statusEl.className = "text-sm text-red-400 mt-2 h-5";
+                if (!response.ok) {
+                    const errorData = await response.json().catch(() => null);
+                    throw new Error(formatApiError(errorData, response.status));
                 }
+
+                const aiResult = await response.json();
+                statusEl.innerText = `Saved! ${aiResult.clean_merchant} - €${Number(aiResult.amount).toFixed(2)} (${aiResult.category}) [${aiResult.transaction_date}]`;
+                statusEl.className = "text-sm text-green-400 mt-2 min-h-[1.25rem]";
+                inputEl.value = "";
+                dateEl.value = "";
+
+                await syncBudget();
+                await loadTransactions();
+            } catch (error) {
+                console.error("Error classifying transaction:", error);
+                statusEl.innerText = `Error: ${error.message}`;
+                statusEl.className = "text-sm text-red-400 mt-2 min-h-[1.25rem]";
             }
-        </script>
+        }
+    </script>
 </body>
 </html>

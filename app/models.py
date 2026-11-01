@@ -1,14 +1,42 @@
+from datetime import date
 from sqlalchemy import Column, Integer, String, Float, Boolean, Date
 from app.database import Base
-from datetime import date
+
 
 class Transaction(Base):
     __tablename__ = "transactions"
 
     id = Column(Integer, primary_key=True, index=True)
-    date = Column(Date, default=date.today) # Corrected typo and default function
-    raw_text = Column(String)
-    clean_merchant = Column(String)
-    amount = Column(Float)
-    category = Column(String)
-    is_recurring = Column(Boolean)
+    date = Column(Date, default=date.today, nullable=False)
+    raw_text = Column(String, nullable=False)
+    clean_merchant = Column(String, nullable=False)
+    amount = Column(Float, nullable=False)
+    category = Column(String, nullable=False)
+    is_recurring = Column(Boolean, default=False, nullable=False)
+
+
+class EventCostCache(Base):
+    __tablename__ = "event_cost_cache"
+
+    id = Column(Integer, primary_key=True, index=True)
+    event_title = Column(String, unique=True, index=True, nullable=False)
+    estimated_cost = Column(Float, default=0.0, nullable=False)
+
+
+class MerchantRule(Base):
+    __tablename__ = "merchant_rules"
+
+    id = Column(Integer, primary_key=True, index=True)
+    merchant_key = Column(String, unique=True, index=True, nullable=False)
+    clean_merchant = Column(String, nullable=False)
+    category = Column(String, nullable=False)
+    is_recurring = Column(Boolean, default=False, nullable=False)
+
+
+class BudgetSettings(Base):
+    __tablename__ = "budget_settings"
+
+    id = Column(Integer, primary_key=True, index=True)
+    monthly_income = Column(Float, default=2000.0, nullable=False)
+    savings_target_percent = Column(Float, default=20.0, nullable=False)
+    fixed_bills = Column(Float, default=800.0, nullable=False)
