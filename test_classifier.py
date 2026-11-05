@@ -157,6 +157,164 @@ class MoneyManagerTestSuite(unittest.TestCase):
         r_del = client.delete(f"/transactions/{tx_id}")
         self.assertAlmostEqual(r_del.json()["new_bank_balance"], bal_before, places=2)
 
+    def test_smart_rollover_and_round_up_savings(self):
+        # Créer des transactions dans le cycle en cours pour tester l'arrondi et le rollover
+        today = date(2026, 11, 5)
+        self.db.add(
+            models.Transaction(
+                date=today,
+                raw_text="CAFE 2.40 EUR",
+                clean_merchant="CAFE",
+                amount=2.40,
+                category="Dining",
+                is_recurring=False,
+            )
+        )
+        self.db.add(
+            models.Transaction(
+                date=today,
+                raw_text="BOULANGERIE 1.25 EUR",
+                clean_merchant="BOULANGERIE",
+                amount=1.25,
+                category="Dining",
+                is_recurring=False,
+            )
+        )
+        self.db.commit()
+
+        # Arrondi : (3.00 - 2.40) + (2.00 - 1.25) = 0.60 + 0.75 = 1.35 €
+        cycle_start, cycle_end = BudgetEngine.get_payday_cycle_bounds(today, payday_day=1)
+        round_up = BudgetEngine.get_cycle_round_up_savings(
+            self.db, cycle_start=cycle_start, cycle_end=cycle_end
+        )
+        self.assertAlmostEqual(round_up, 1.35, places=2)
+
+        # Tester les 3 modes de rollover
+        for mode in ("smooth", "carry_over", "sweep_to_savings"):
+            res = BudgetEngine.calculate_daily_limit(
+                BudgetCalculationRequest(
+                    monthly_income=2000.0,
+                    fixed_bills=500.0,
+                    savings_target_percent=20.0,
+                    payday_day=1,
+                    days_in_month=30,
+                    current_day=5,
+                    already_spent_liquid=3.65,
+                    rollover_mode=mode,
+                    round_up_savings_enabled=True,
+                ),
+                ref_date=today,
+                round_up_savings=round_up,
+            )
+            self.assertEqual(res.rollover_mode, mode)
+            self.assertAlmostEqual(res.round_up_savings_total, 1.35, places=2)
+            self.assertGreater(res.daily_liquid_limit, 0.0)
+
+    def test_median_daily_burn_rate_with_bulk_groceries(self):
+        # Scénario utilisateur : début de cycle (4 jours écoulés), 3 jours de petites dépenses
+        # courantes (~6€) et 1 gros plein de courses exceptionnel (120€) fait hier.
+        self.db.add_all(
+            [
+                models.Transaction(
+                    date=date(2026, 11, 1),
+                    raw_text="BOULANGERIE 5.90",
+                    clean_merchant="BOULANGERIE",
+                    amount=5.90,
+                    category="Dining",
+                    is_recurring=False,
+                ),
+                models.Transaction(
+                    date=date(2026, 11, 2),
+                    raw_text="TRAMWAY 6.60",
+                    clean_merchant="TRAMWAY",
+                    amount=6.60,
+                    category="Transport",
+                    is_recurring=False,
+                ),
+                models.Transaction(
+                    date=date(2026, 11, 3),
+                    raw_text="CAFE REPAS 6.50",
+                    clean_merchant="CAFE REPAS",
+                    amount=6.50,
+                    category="Dining",
+                    is_recurring=False,
+                ),
+                models.Transaction(
+                    date=date(2026, 11, 3),
+                    raw_text="CARREFOUR PLEIN COURSES 120.00",
+                    clean_merchant="CARREFOUR",
+                    amount=120.00,
+                    category="Groceries",
+                    is_recurring=False,
+                ),
+            ]
+        )
+        self.db.commit()
+
+        stats = BudgetEngine.get_daily_burn_rate_stats(
+            self.db, ref_date=date(2026, 11, 4), payday_day=1
+        )
+        # Médiane des 3 jours courants [5.90, 6.50, 6.60] = 6.50 €/j
+        self.assertAlmostEqual(stats["median_daily_spend"], 6.50, places=2)
+        # Courses de 120€ amorties sur 30 jours = 4.00 €/j
+        self.assertAlmostEqual(stats["amortized_bulk_daily"], 4.00, places=2)
+        # Rythme médian lissé = 6.50 + 4.00 = 10.50 €/j (au lieu de la moyenne brute 139/4 = 34.75 €/j !)
+        self.assertAlmostEqual(stats["smart_burn_rate"], 10.50, places=2)
+        self.assertAlmostEqual(stats["raw_mean_daily_spend"], 34.75, places=2)
+        self.assertLess(stats["smart_burn_rate"], stats["raw_mean_daily_spend"])
+
+    def test_api_purchase_simulator_and_stress_test(self):
+        client = TestClient(app)
+
+        # Créer une tirelire temporaire pour vérifier le calcul de retard en jours
+        r_goal = client.post(
+            "/savings-goals",
+            json={"name": "PC Portable", "target_amount": 1000.0, "current_saved": 250.0},
+        )
+        goal_id = r_goal.json()["id"]
+
+        try:
+            # 1. Simulateur d'achat ("Puis-je me le permettre ?")
+            r_sim = client.post(
+                "/budget/purchase-check",
+                json={"item_name": "Casque Audio", "amount": 120.0},
+            )
+            self.assertEqual(r_sim.status_code, 200)
+            sim_data = r_sim.json()
+            self.assertIn(sim_data["verdict"], ["comfortable", "tight", "danger"])
+            self.assertLess(
+                sim_data["new_daily_limit"], sim_data["current_daily_limit"]
+            )
+            self.assertAlmostEqual(
+                sim_data["bank_balance_after_purchase"],
+                sim_data["current_bank_balance"] - 120.0,
+                places=2,
+            )
+            self.assertTrue(len(sim_data["goals_impact"]) >= 1)
+            self.assertGreater(sim_data["goals_impact"][0]["delay_days"], 0)
+
+            # 2. Stress-Test Financier & Scénarios What-If
+            r_stress = client.post(
+                "/budget/stress-test",
+                json={
+                    "scenario_name": "Panne Voiture + Inflation",
+                    "unexpected_expense": 500.0,
+                    "fixed_bills_delta": 50.0,
+                    "income_delta": -100.0,
+                    "horizon_days": 60,
+                },
+            )
+            self.assertEqual(r_stress.status_code, 200)
+            stress_data = r_stress.json()
+            self.assertLess(
+                stress_data["stressed_daily_limit"],
+                stress_data["baseline_daily_limit"],
+            )
+            self.assertTrue(len(stress_data["timeline"]) > 0)
+            self.assertTrue(len(stress_data["recommendations"]) > 0)
+        finally:
+            client.delete(f"/savings-goals/{goal_id}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

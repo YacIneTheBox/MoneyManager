@@ -32,9 +32,13 @@ from app.schemas import (
     IngestionPreviewResponse,
     MerchantRuleCreate,
     MerchantRuleRead,
+    PurchaseCheckRequest,
+    PurchaseCheckResponse,
     SavingsGoalCreate,
     SavingsGoalRead,
     SavingsGoalUpdate,
+    StressTestRequest,
+    StressTestResponse,
     TransactionClassifiedResponse,
     TransactionClassifyRequest,
     TransactionRead,
@@ -50,6 +54,8 @@ from app.services.ingestion_service import (
 )
 from app.services.llm_client import (
     LLMService,
+    clean_merchant_heuristically,
+    extract_amount_from_text,
     extract_date_from_text,
 )
 
@@ -78,6 +84,18 @@ def _ensure_schema_migrations() -> None:
                         "ALTER TABLE budget_settings ADD COLUMN payday_day INTEGER DEFAULT 1 NOT NULL"
                     )
                 )
+            if "rollover_mode" not in cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE budget_settings ADD COLUMN rollover_mode VARCHAR DEFAULT 'smooth' NOT NULL"
+                    )
+                )
+            if "round_up_savings_enabled" not in cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE budget_settings ADD COLUMN round_up_savings_enabled BOOLEAN DEFAULT 1 NOT NULL"
+                    )
+                )
             if "preferred_llm_model" not in cols:
                 conn.execute(
                     text(
@@ -94,7 +112,7 @@ def _ensure_schema_migrations() -> None:
 
 _ensure_schema_migrations()
 
-app = FastAPI(title="Local Dynamic Budgeting Engine", version="0.5.0")
+app = FastAPI(title="Local Dynamic Budgeting Engine", version="0.6.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -125,6 +143,8 @@ def _get_or_create_settings(db: Session) -> models.BudgetSettings:
             savings_target_percent=20.0,
             fixed_bills=800.0,
             payday_day=1,
+            rollover_mode="smooth",
+            round_up_savings_enabled=True,
             preferred_llm_model="gemma2:2b",
             preferred_vision_model="qwen3.5:9b",
         )
@@ -176,6 +196,8 @@ def get_settings(db: Session = Depends(get_db)):
         savings_target_percent=row.savings_target_percent,
         fixed_bills=row.fixed_bills,
         payday_day=row.payday_day,
+        rollover_mode=row.rollover_mode or "smooth",
+        round_up_savings_enabled=bool(row.round_up_savings_enabled),
         preferred_llm_model=row.preferred_llm_model,
         preferred_vision_model=row.preferred_vision_model,
     )
@@ -189,6 +211,8 @@ def update_settings(payload: BudgetSettingsSchema, db: Session = Depends(get_db)
     row.savings_target_percent = payload.savings_target_percent
     row.fixed_bills = payload.fixed_bills
     row.payday_day = max(1, min(31, int(payload.payday_day)))
+    row.rollover_mode = payload.rollover_mode
+    row.round_up_savings_enabled = bool(payload.round_up_savings_enabled)
     row.preferred_llm_model = payload.preferred_llm_model.strip() or "gemma2:2b"
     row.preferred_vision_model = payload.preferred_vision_model.strip() or "qwen3.5:9b"
     db.commit()
@@ -199,6 +223,8 @@ def update_settings(payload: BudgetSettingsSchema, db: Session = Depends(get_db)
         savings_target_percent=row.savings_target_percent,
         fixed_bills=row.fixed_bills,
         payday_day=row.payday_day,
+        rollover_mode=row.rollover_mode,
+        round_up_savings_enabled=bool(row.round_up_savings_enabled),
         preferred_llm_model=row.preferred_llm_model,
         preferred_vision_model=row.preferred_vision_model,
     )
@@ -257,7 +283,7 @@ def delete_fixed_bill(bill_id: int, db: Session = Depends(get_db)):
 
 
 # ============================================================================
-# OBJECTIFS D'ÉPARGNE NOMMÉS / TIRELIRES (IDÉE #5)
+# OBJECTIFS D'ÉPARGNE NOMMÉS / TIRELIRES
 # ============================================================================
 
 def _compute_goal_read(
@@ -410,7 +436,6 @@ async def create_calendar_event(
     settings_row = _get_or_create_settings(db)
     title_clean = payload.title.strip()
 
-    # Déterminer le coût : fourni manuellement, en cache, ou estimé par le LLM
     cost: float
     if payload.estimated_cost is not None:
         cost = round(abs(float(payload.estimated_cost)), 2)
@@ -430,7 +455,6 @@ async def create_calendar_event(
             except Exception:
                 cost = 0.0
 
-    # Mettre à jour le cache de coût d'événement
     cached_row = (
         db.query(models.EventCostCache)
         .filter(models.EventCostCache.event_title == title_clean)
@@ -509,19 +533,138 @@ def delete_calendar_event(event_id: int, db: Session = Depends(get_db)):
 
 
 # ============================================================================
-# CALCUL DU BUDGET (BASÉ SUR LE JOUR DE SALAIRE) & PRÉDICTION DU SOLDE FUTUR
+# CALCUL DU BUDGET, SIMULATEUR D'ACHAT (#1), ROLLOVER (#3) & STRESS-TEST (#4)
 # ============================================================================
+
+def _build_current_budget_request(
+    settings_row: models.BudgetSettings,
+    ref_date: date,
+    db: Session,
+) -> tuple[BudgetCalculationRequest, float, dict[date, float]]:
+    cycle_start, cycle_end = BudgetEngine.get_payday_cycle_bounds(
+        ref_date, settings_row.payday_day
+    )
+    spent_liquid = BudgetEngine.get_cycle_spent_liquid(db, cycle_start, cycle_end)
+    round_up_sav = BudgetEngine.get_cycle_round_up_savings(db, cycle_start, cycle_end)
+
+    upcoming_events = calendar_service.extract_cycle_events(ref_date, cycle_end, db)
+    total_reserves = sum(float(ev.estimated_cost) for ev in upcoming_events)
+    event_costs_by_date: dict[date, float] = {}
+    for ev in upcoming_events:
+        event_costs_by_date[ev.date] = event_costs_by_date.get(ev.date, 0.0) + float(
+            ev.estimated_cost
+        )
+
+    days_in_month = calendar.monthrange(ref_date.year, ref_date.month)[1]
+    req = BudgetCalculationRequest(
+        monthly_income=settings_row.monthly_income,
+        savings_target_percent=settings_row.savings_target_percent,
+        fixed_bills=settings_row.fixed_bills,
+        days_in_month=days_in_month,
+        current_day=ref_date.day,
+        payday_day=settings_row.payday_day,
+        rollover_mode=settings_row.rollover_mode or "smooth",
+        round_up_savings_enabled=bool(settings_row.round_up_savings_enabled),
+        already_spent_liquid=spent_liquid,
+        upcoming_event_reserves=round(total_reserves, 2),
+    )
+    return req, round_up_sav, event_costs_by_date
+
 
 @app.post("/budget/calculate", response_model=BudgetCalculationResponse)
 def calculate_budget(payload: BudgetCalculationRequest, db: Session = Depends(get_db)):
     try:
         ref_date = _get_safe_ref_date(payload.current_day)
-        payload.already_spent_liquid = BudgetEngine.get_monthly_spent_liquid(
-            db, ref_date, payday_day=payload.payday_day
+        cycle_start, cycle_end = BudgetEngine.get_payday_cycle_bounds(
+            ref_date, payload.payday_day
         )
-        return BudgetEngine.calculate_daily_limit(payload, ref_date=ref_date)
+        payload.already_spent_liquid = BudgetEngine.get_cycle_spent_liquid(
+            db, cycle_start, cycle_end
+        )
+        round_up_sav = BudgetEngine.get_cycle_round_up_savings(db, cycle_start, cycle_end)
+        burn_stats = BudgetEngine.get_daily_burn_rate_stats(
+            db, ref_date, payload.payday_day
+        )
+        return BudgetEngine.calculate_daily_limit(
+            payload,
+            ref_date=ref_date,
+            round_up_savings=round_up_sav,
+            burn_stats=burn_stats,
+        )
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/budget/purchase-check", response_model=PurchaseCheckResponse)
+def check_purchase_affordability(
+    payload: PurchaseCheckRequest, db: Session = Depends(get_db)
+):
+    """
+    Idée #1 : "Puis-je me le permettre ?" - Simulateur d'impact avant achat.
+    Accepte soit un montant explicite, soit une phrase libre (ex: 'Veste en cuir 90€').
+    """
+    today = date.today()
+    ref_date = (
+        _get_safe_ref_date(payload.current_day, base_date=today)
+        if payload.current_day
+        else today
+    )
+    settings_row = _get_or_create_settings(db)
+
+    amount_val = payload.amount
+    item_label = payload.item_name.strip() or "Achat"
+    if amount_val is None:
+        extracted = extract_amount_from_text(item_label)
+        if extracted is None or extracted <= 0:
+            raise HTTPException(
+                status_code=400,
+                detail="Veuillez indiquer un montant valide (ex: 90 ou 'Veste 90€').",
+            )
+        amount_val = extracted
+        cleaned_label = clean_merchant_heuristically(item_label)
+        if cleaned_label:
+            item_label = cleaned_label
+
+    budget_req, round_up_sav, _ = _build_current_budget_request(settings_row, ref_date, db)
+    goals = db.query(models.SavingsGoal).order_by(models.SavingsGoal.id.asc()).all()
+
+    return BudgetEngine.evaluate_purchase_impact(
+        item_name=item_label,
+        purchase_amount=round(abs(float(amount_val)), 2),
+        base_budget_req=budget_req,
+        current_bank_balance=settings_row.current_bank_balance,
+        goals=goals,
+        ref_date=ref_date,
+        round_up_savings=round_up_sav,
+    )
+
+
+@app.post("/budget/stress-test", response_model=StressTestResponse)
+def run_financial_stress_test(
+    payload: StressTestRequest, db: Session = Depends(get_db)
+):
+    """
+    Idée #4 : Stress-Testing Financier & Scénarios "What-If"
+    """
+    today = date.today()
+    ref_date = (
+        _get_safe_ref_date(payload.current_day, base_date=today)
+        if payload.current_day
+        else today
+    )
+    settings_row = _get_or_create_settings(db)
+    budget_req, round_up_sav, event_costs_by_date = _build_current_budget_request(
+        settings_row, ref_date, db
+    )
+
+    return BudgetEngine.run_stress_test(
+        req=payload,
+        base_budget_req=budget_req,
+        current_bank_balance=settings_row.current_bank_balance,
+        ref_date=ref_date,
+        event_costs_by_date=event_costs_by_date,
+        round_up_savings=round_up_sav,
+    )
 
 
 @app.post("/budget/predict-balance", response_model=BalancePredictionResponse)
@@ -570,6 +713,8 @@ async def sync_calendar_budget(
         settings_row.savings_target_percent = base_payload.savings_target_percent
         settings_row.fixed_bills = base_payload.fixed_bills
         settings_row.payday_day = base_payload.payday_day
+        settings_row.rollover_mode = base_payload.rollover_mode
+        settings_row.round_up_savings_enabled = bool(base_payload.round_up_savings_enabled)
         db.commit()
 
         cycle_start, cycle_end = BudgetEngine.get_payday_cycle_bounds(
@@ -578,6 +723,7 @@ async def sync_calendar_budget(
         base_payload.already_spent_liquid = BudgetEngine.get_cycle_spent_liquid(
             db, cycle_start, cycle_end
         )
+        round_up_sav = BudgetEngine.get_cycle_round_up_savings(db, cycle_start, cycle_end)
 
         upcoming_events = calendar_service.extract_cycle_events(
             ref_date, cycle_end, db
@@ -625,7 +771,15 @@ async def sync_calendar_budget(
             total_reserves += cost
 
         base_payload.upcoming_event_reserves = round(total_reserves, 2)
-        new_budget = BudgetEngine.calculate_daily_limit(base_payload, ref_date=ref_date)
+        burn_stats = BudgetEngine.get_daily_burn_rate_stats(
+            db, ref_date, base_payload.payday_day
+        )
+        new_budget = BudgetEngine.calculate_daily_limit(
+            base_payload,
+            ref_date=ref_date,
+            round_up_savings=round_up_sav,
+            burn_stats=burn_stats,
+        )
         new_budget.current_bank_balance = round(settings_row.current_bank_balance, 2)
 
         return CalendarBudgetSyncResponse(
@@ -667,7 +821,7 @@ def override_event_cost(payload: EventCostUpdateRequest, db: Session = Depends(g
 
 
 # ============================================================================
-# INGESTION, DÉDUPLICATION (#1), SOLDE AUTO (#2) & PRÉVISUALISATION (#3)
+# INGESTION, DÉDUPLICATION, SOLDE AUTO & PRÉVISUALISATION
 # ============================================================================
 
 async def _extract_raw_items_from_upload(
@@ -758,7 +912,6 @@ async def classify_transaction(
         )
 
         db.add(new_db_transaction)
-        # Idée #2 : Décrémenter automatiquement le solde bancaire courant
         settings_row.current_bank_balance = round(
             settings_row.current_bank_balance - amount_val, 2
         )
@@ -779,10 +932,6 @@ async def preview_transaction_file(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
 ):
-    """
-    Idées #1 et #3 : Analyse un fichier CSV, PDF ou Capture d'écran, détecte les doublons
-    et renvoie la liste des transactions pour validation avant enregistrement.
-    """
     settings_row = _get_or_create_settings(db)
     today = date.today()
     source_type, raw_items, notes = await _extract_raw_items_from_upload(
@@ -810,10 +959,6 @@ def confirm_preview_transactions(
     payload: IngestionConfirmRequest,
     db: Session = Depends(get_db),
 ):
-    """
-    Enregistre uniquement les transactions validées par l'utilisateur depuis la modale
-    de prévisualisation et met à jour automatiquement le solde bancaire.
-    """
     settings_row = _get_or_create_settings(db)
     saved_txs: List[models.Transaction] = []
     total_deducted = 0.0
@@ -856,9 +1001,6 @@ async def ingest_transaction_file(
     skip_duplicates: bool = Query(default=True),
     db: Session = Depends(get_db),
 ):
-    """
-    Import direct (avec déduplication automatique par défaut et décrémentation du solde).
-    """
     settings_row = _get_or_create_settings(db)
     today = date.today()
     source_type, raw_items, notes = await _extract_raw_items_from_upload(

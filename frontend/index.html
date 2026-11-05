@@ -13,7 +13,7 @@
         <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-3 border-b border-gray-800 pb-4">
             <div>
                 <h1 class="text-3xl font-bold text-blue-400">AI Cashflow Routing</h1>
-                <p class="text-gray-400 text-sm">Cycle Salarial, Calendrier Interactif, Prévisualisation Vision/CSV/PDF & Prédiction de Solde</p>
+                <p class="text-gray-400 text-sm">Copilote Budgétaire : Simulateur d'Achat, Smart Rollover, Stress-Test, Calendrier Interactif & Vision IA</p>
             </div>
             <div class="flex items-center gap-3">
                 <span id="prefs-saved-badge" class="text-xs px-3 py-1.5 rounded-full bg-gray-800 text-gray-400 border border-gray-700">
@@ -67,6 +67,27 @@
                         </div>
                     </div>
 
+                    <!-- Smart Rollover & Invisible Micro-Savings (Idea #3) -->
+                    <div class="bg-gray-900/70 p-3 rounded-lg border border-emerald-800/60 space-y-2">
+                        <div class="flex items-center justify-between">
+                            <label class="block text-xs font-semibold uppercase text-emerald-400">Smart Rollover & Épargne Invisible</label>
+                        </div>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                            <div>
+                                <label class="block text-[11px] text-gray-400">Gestion de l'excédent journalier</label>
+                                <select id="rollover-mode" onchange="onPreferenceFieldChange()" class="w-full bg-gray-800 text-xs rounded p-2 mt-1 text-white border border-gray-600 outline-none">
+                                    <option value="smooth">Lissage standard sur le cycle</option>
+                                    <option value="carry_over">Report direct sur aujourd'hui (Rollover)</option>
+                                    <option value="sweep_to_savings">Épargne forcée du surplus (Sweep)</option>
+                                </select>
+                            </div>
+                            <label class="flex items-center gap-2 text-xs text-gray-200 cursor-pointer pt-3">
+                                <input type="checkbox" id="round-up-enabled" checked onchange="onPreferenceFieldChange()" class="accent-emerald-500 w-4 h-4">
+                                <span>Arrondi à l'euro supérieur (Micro-épargne)</span>
+                            </label>
+                        </div>
+                    </div>
+
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1 border-t border-gray-700/70">
                         <div>
                             <label class="block text-xs text-gray-400">Modèle LLM Texte (Ollama)</label>
@@ -93,26 +114,135 @@
                             Cycle en cours
                         </span>
                     </div>
-                    <p class="text-sm text-gray-400">Budget Journalier Disponible (Daily Liquid Limit)</p>
+                    <p class="text-sm text-gray-400">Budget Journalier Disponible Aujourd'hui</p>
                     <p id="daily-limit" class="text-5xl font-bold mt-1">€0.00</p>
+                    <p id="rollover-sub-info" class="text-xs text-emerald-300 mt-1 font-mono"></p>
                 </div>
 
-                <div class="grid grid-cols-2 gap-4 mt-6">
+                <div class="grid grid-cols-2 sm:grid-cols-3 gap-3 mt-6">
                     <div class="bg-gray-700 p-3 rounded">
-                        <p class="text-xs text-gray-400">Reste à vivre sur le cycle</p>
+                        <p class="text-xs text-gray-400">Reste à vivre (Cycle)</p>
                         <p id="rem-pool" class="text-lg font-mono">€0.00</p>
                     </div>
                     <div class="bg-gray-700 p-3 rounded">
-                        <p class="text-xs text-gray-400">Réserves Calendrier (Cycle)</p>
+                        <p class="text-xs text-gray-400">Réserves Calendrier</p>
                         <p id="cal-reserves" class="text-lg font-mono text-purple-300">€0.00</p>
                     </div>
                     <div class="bg-gray-700 p-3 rounded">
-                        <p class="text-xs text-gray-400">Dépensé sur ce cycle (DB)</p>
+                        <p class="text-xs text-gray-400">Dépensé (Cycle)</p>
                         <p id="db-spent" class="text-lg font-mono text-red-400">€0.00</p>
                     </div>
                     <div class="bg-gray-700 p-3 rounded">
-                        <p class="text-xs text-gray-400">Épargne Verrouillée / cycle</p>
+                        <p class="text-xs text-gray-400">Épargne Totale Verrouillée</p>
                         <p id="locked-sav" class="text-lg font-mono text-blue-400">€0.00</p>
+                    </div>
+                    <div class="bg-emerald-950/40 border border-emerald-800/60 p-3 rounded">
+                        <p class="text-xs text-emerald-300">Micro-Épargne (Arrondis)</p>
+                        <p id="roundup-sav" class="text-lg font-mono text-emerald-300">+€0.00</p>
+                    </div>
+                    <div class="bg-teal-950/40 border border-teal-800/60 p-3 rounded">
+                        <p class="text-xs text-teal-300">Surplus / Report Cumulé</p>
+                        <p id="rollover-surplus" class="text-lg font-mono text-teal-300">€0.00</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- IDEA #1 & IDEA #4 SIDE-BY-SIDE: PURCHASE CHECKER & STRESS TESTER -->
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-8">
+
+            <!-- IDEA #1: Instant Pre-Purchase Simulator ("Puis-je me le permettre ?") -->
+            <div class="bg-gray-800 p-6 rounded-lg shadow-lg border border-cyan-700/60 flex flex-col justify-between space-y-4">
+                <div class="space-y-3">
+                    <div>
+                        <h2 class="text-xl font-semibold text-cyan-400">⚡ Simulateur d'Achat : "Puis-je me le permettre ?"</h2>
+                        <p class="text-xs text-gray-400">Vérifiez l'effet domino d'un achat sur votre budget quotidien et vos projets avant de payer.</p>
+                    </div>
+                    <div class="flex flex-col sm:flex-row gap-2">
+                        <input type="text" id="purchase-item" placeholder="Ex: Veste en cuir, Billet train, Resto..." class="flex-1 bg-gray-900 rounded p-2 text-sm text-white border border-gray-600 focus:border-cyan-400 outline-none">
+                        <input type="number" id="purchase-amount" placeholder="Prix € (ex: 90)" min="1" step="1" class="w-32 bg-gray-900 rounded p-2 text-sm text-white border border-gray-600 focus:border-cyan-400 outline-none">
+                        <button onclick="runPurchaseCheck()" class="bg-cyan-600 hover:bg-cyan-500 text-white font-semibold px-4 py-2 rounded text-sm transition">
+                            Tester l'impact
+                        </button>
+                    </div>
+
+                    <!-- Purchase Check Result Box -->
+                    <div id="purchase-check-result" class="hidden rounded-lg p-4 border space-y-3">
+                        <div class="flex items-center justify-between">
+                            <span id="pc-verdict-title" class="font-bold text-sm"></span>
+                            <span id="pc-amount-badge" class="font-mono text-xs px-2 py-0.5 rounded bg-gray-900/80 text-white"></span>
+                        </div>
+                        <p id="pc-explanation" class="text-xs text-gray-200 leading-relaxed"></p>
+                        <div class="grid grid-cols-2 gap-2 text-xs bg-gray-900/60 p-2.5 rounded">
+                            <div>
+                                <span class="text-gray-400 block">Impact Limite / Jour :</span>
+                                <span id="pc-daily-impact" class="font-mono font-bold text-white"></span>
+                            </div>
+                            <div>
+                                <span class="text-gray-400 block">Solde Bancaire Après :</span>
+                                <span id="pc-bank-after" class="font-mono font-bold text-white"></span>
+                            </div>
+                        </div>
+                        <div id="pc-goals-impact" class="space-y-1 text-xs"></div>
+                        <button onclick="confirmSimulatedPurchase()" class="w-full bg-gray-900 hover:bg-gray-700 text-cyan-300 border border-cyan-600/70 text-xs font-semibold py-2 rounded transition">
+                            ✓ Acheter quand même & Enregistrer cette dépense
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- IDEA #4: Financial Stress-Test & "What-If" Simulator -->
+            <div class="bg-gray-800 p-6 rounded-lg shadow-lg border border-rose-700/60 space-y-4">
+                <div>
+                    <h2 class="text-xl font-semibold text-rose-400">🛡️ Stress-Test Financier & Scénarios "What-If"</h2>
+                    <p class="text-xs text-gray-400">Simulez une dépense imprévue ou une hausse de loyer pour vérifier si vous passez dans le rouge avant la paie.</p>
+                </div>
+
+                <!-- Preset Shock Buttons -->
+                <div class="flex flex-wrap gap-1.5">
+                    <button onclick="applyStressPreset('Panne voiture imprévue', 450, 0, 0)" class="text-xs bg-gray-700 hover:bg-gray-600 px-2.5 py-1 rounded text-gray-200">🚗 Panne 450€</button>
+                    <button onclick="applyStressPreset('Hausse Loyer & Énergie', 0, 75, 0)" class="text-xs bg-gray-700 hover:bg-gray-600 px-2.5 py-1 rounded text-gray-200">🏠 Charges +75€/mois</button>
+                    <button onclick="applyStressPreset('Urgence Santé / Vétérinaire', 180, 0, 0)" class="text-xs bg-gray-700 hover:bg-gray-600 px-2.5 py-1 rounded text-gray-200">🏥 Urgence 180€</button>
+                    <button onclick="applyStressPreset('Baisse de revenus', 0, 0, -200)" class="text-xs bg-gray-700 hover:bg-gray-600 px-2.5 py-1 rounded text-gray-200">📉 Revenu -200€</button>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <div>
+                        <label class="block text-[11px] text-gray-400">Choc imprévu ponctuel (€)</label>
+                        <input type="number" id="stress-unexpected" value="300" min="0" step="10" class="w-full bg-gray-900 rounded p-2 text-sm text-white border border-gray-600 outline-none">
+                    </div>
+                    <div>
+                        <label class="block text-[11px] text-gray-400">Variation Charges (€/mois)</label>
+                        <input type="number" id="stress-fixed-delta" value="0" step="10" class="w-full bg-gray-900 rounded p-2 text-sm text-white border border-gray-600 outline-none">
+                    </div>
+                    <div>
+                        <label class="block text-[11px] text-gray-400">Variation Revenu (€/mois)</label>
+                        <input type="number" id="stress-income-delta" value="0" step="50" class="w-full bg-gray-900 rounded p-2 text-sm text-white border border-gray-600 outline-none">
+                    </div>
+                </div>
+
+                <button onclick="runStressTest()" class="w-full bg-rose-600 hover:bg-rose-500 text-white font-semibold py-2 px-4 rounded text-sm transition">
+                    Lancer le Stress-Test sur 60 jours
+                </button>
+
+                <!-- Stress Test Output -->
+                <div id="stress-test-result" class="hidden rounded-lg p-4 border space-y-2.5 text-xs">
+                    <div class="flex items-center justify-between">
+                        <span id="st-status-badge" class="font-bold text-sm"></span>
+                        <span id="st-lowest-point" class="font-mono text-gray-300"></span>
+                    </div>
+                    <div id="st-recommendations" class="space-y-1 text-gray-200"></div>
+                    <div class="max-h-32 overflow-y-auto pt-2 border-t border-gray-700/70">
+                        <table class="w-full text-left font-mono text-[11px]">
+                            <thead class="text-gray-400">
+                                <tr>
+                                    <th>Date</th>
+                                    <th class="text-right">Trajectoire Normale</th>
+                                    <th class="text-right">Sous Stress-Test</th>
+                                </tr>
+                            </thead>
+                            <tbody id="st-timeline-body" class="divide-y divide-gray-800"></tbody>
+                        </table>
                     </div>
                 </div>
             </div>
@@ -157,9 +287,9 @@
                     <p id="pred-saved-sub" class="text-xs text-gray-400 mt-1">Générée par le % mis de côté</p>
                 </div>
                 <div class="bg-gray-900/70 border border-gray-700 p-4 rounded-lg">
-                    <p class="text-xs text-amber-300 uppercase font-semibold">Solde Estimé à Votre Rythme Réel</p>
+                    <p class="text-xs text-amber-300 uppercase font-semibold">Solde Estimé (Médiane & Courses Lissées)</p>
                     <p id="pred-real-balance" class="text-3xl font-bold font-mono text-amber-300 mt-1">€0.00</p>
-                    <p id="pred-real-sub" class="text-xs text-gray-400 mt-1">Dépense réelle moyenne: €0.00 / jour</p>
+                    <p id="pred-real-sub" class="text-xs text-gray-400 mt-1">Médiane quotidienne: €0.00 / jour</p>
                 </div>
             </div>
 
@@ -179,13 +309,11 @@
                 </table>
             </div>
 
-            <!-- Named Savings Goals / Tirelires (Idea #5) -->
+            <!-- Named Savings Goals / Tirelires -->
             <div class="pt-4 border-t border-gray-700 space-y-4">
-                <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-                    <div>
-                        <h3 class="text-lg font-semibold text-emerald-400">Mes Objectifs d'Épargne (Tirelires & Projets)</h3>
-                        <p class="text-xs text-gray-400">Calcul automatique de la date exacte d'atteinte selon votre % mis de côté.</p>
-                    </div>
+                <div>
+                    <h3 class="text-lg font-semibold text-emerald-400">Mes Objectifs d'Épargne (Tirelires & Projets)</h3>
+                    <p class="text-xs text-gray-400">Calcul automatique de la date exacte d'atteinte selon votre % mis de côté.</p>
                 </div>
                 <div class="flex flex-wrap gap-2">
                     <input type="text" id="goal-name" placeholder="Nom du projet (ex: Vacances d'été, Nouveau PC...)" class="flex-1 min-w-[180px] bg-gray-700 rounded p-2 text-sm text-white border border-gray-600 outline-none">
@@ -347,7 +475,7 @@
 
     </div>
 
-    <!-- PREVIEW MODAL FOR CSV / PDF / SCREENSHOT IMPORTS (IDEAS #1 & #3) -->
+    <!-- PREVIEW MODAL FOR CSV / PDF / SCREENSHOT IMPORTS -->
     <div id="preview-modal" class="hidden fixed inset-0 bg-black/75 z-50 flex items-center justify-center p-4">
         <div class="bg-gray-800 border border-gray-600 rounded-xl shadow-2xl max-w-4xl w-full max-h-[85vh] flex flex-col">
             <div class="flex items-center justify-between px-6 py-4 border-b border-gray-700">
@@ -402,9 +530,10 @@
         ];
 
         let currentCalYear = new Date().getFullYear();
-        let currentCalMonth = new Date().getMonth() + 1; // 1-12
+        let currentCalMonth = new Date().getMonth() + 1;
         let pendingPreviewSourceType = "image";
         let pendingPreviewRows = [];
+        let lastSimulatedPurchase = null;
 
         function formatApiError(errorData, status) {
             if (!errorData) return `Erreur HTTP ${status}`;
@@ -496,6 +625,8 @@
                     document.getElementById("slider-savings-label").innerText = `${s.savings_target_percent}%`;
                     document.getElementById("fixed").value = s.fixed_bills;
                     document.getElementById("payday").value = s.payday_day || 1;
+                    document.getElementById("rollover-mode").value = s.rollover_mode || "smooth";
+                    document.getElementById("round-up-enabled").checked = Boolean(s.round_up_savings_enabled);
                     document.getElementById("pred-payday-label").innerText = `le ${s.payday_day || 1} du mois`;
                     document.getElementById("llm-model").value = s.preferred_llm_model || "gemma2:2b";
                     document.getElementById("vision-model").value = s.preferred_vision_model || "qwen3.5:9b";
@@ -518,6 +649,8 @@
                 savings_target_percent: savVal,
                 fixed_bills: parseFloat(document.getElementById("fixed").value || "0"),
                 payday_day: paydayVal,
+                rollover_mode: document.getElementById("rollover-mode").value,
+                round_up_savings_enabled: document.getElementById("round-up-enabled").checked,
                 preferred_llm_model: document.getElementById("llm-model").value.trim() || "gemma2:2b",
                 preferred_vision_model: document.getElementById("vision-model").value.trim() || "qwen3.5:9b"
             };
@@ -542,7 +675,154 @@
         }
 
         // ====================================================================
-        // OBJECTIFS D'ÉPARGNE / TIRELIRES (IDÉE #5)
+        // IDEA #1: SIMULATEUR D'ACHAT INSTANTANÉ ("PUIS-JE ME LE PERMETTRE ?")
+        // ====================================================================
+        async function runPurchaseCheck() {
+            const itemEl = document.getElementById("purchase-item");
+            const amtEl = document.getElementById("purchase-amount");
+            const item_name = itemEl.value.trim() || "Achat";
+            const amount = amtEl.value ? parseFloat(amtEl.value) : null;
+            const current_day = parseInt(document.getElementById("day").value || "1", 10);
+
+            try {
+                const res = await fetch(`${API_BASE}/budget/purchase-check`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ item_name, amount, current_day })
+                });
+                if (!res.ok) {
+                    const err = await res.json().catch(() => null);
+                    alert(formatApiError(err, res.status));
+                    return;
+                }
+                const data = await res.json();
+                lastSimulatedPurchase = data;
+
+                const box = document.getElementById("purchase-check-result");
+                box.classList.remove("hidden", "bg-emerald-950/40", "border-emerald-600", "bg-amber-950/40", "border-amber-600", "bg-rose-950/40", "border-rose-600");
+
+                if (data.verdict === "comfortable") {
+                    box.classList.add("bg-emerald-950/40", "border-emerald-600");
+                    document.getElementById("pc-verdict-title").className = "font-bold text-sm text-emerald-300";
+                } else if (data.verdict === "tight") {
+                    box.classList.add("bg-amber-950/40", "border-amber-600");
+                    document.getElementById("pc-verdict-title").className = "font-bold text-sm text-amber-300";
+                } else {
+                    box.classList.add("bg-rose-950/40", "border-rose-600");
+                    document.getElementById("pc-verdict-title").className = "font-bold text-sm text-rose-300";
+                }
+
+                document.getElementById("pc-verdict-title").textContent = data.verdict_title;
+                document.getElementById("pc-amount-badge").textContent = `${data.item_name} • €${data.purchase_amount.toFixed(2)}`;
+                document.getElementById("pc-explanation").textContent = data.verdict_explanation;
+                document.getElementById("pc-daily-impact").textContent =
+                    `€${data.current_daily_limit.toFixed(2)} → €${data.new_daily_limit.toFixed(2)} (-€${data.daily_limit_drop.toFixed(2)}/j)`;
+                document.getElementById("pc-bank-after").textContent =
+                    `€${data.current_bank_balance.toFixed(2)} → €${data.bank_balance_after_purchase.toFixed(2)}`;
+
+                const goalsDiv = document.getElementById("pc-goals-impact");
+                goalsDiv.innerHTML = "";
+                if (data.goals_impact && data.goals_impact.length > 0) {
+                    data.goals_impact.forEach(gi => {
+                        if (gi.delay_days > 0) {
+                            const p = document.createElement("p");
+                            p.className = "text-amber-300";
+                            p.textContent = `⏳ Objectif "${gi.goal_name}" décalé de +${gi.delay_days} jour(s) (nouvelle date : ${gi.new_completion_date || "N/A"})`;
+                            goalsDiv.appendChild(p);
+                        }
+                    });
+                }
+            } catch (e) {
+                console.error("Purchase check error:", e);
+            }
+        }
+
+        async function confirmSimulatedPurchase() {
+            if (!lastSimulatedPurchase) return;
+            document.getElementById("tx-input").value = `${lastSimulatedPurchase.item_name} ${lastSimulatedPurchase.purchase_amount.toFixed(2)} EUR`;
+            await logTransaction();
+            document.getElementById("purchase-check-result").classList.add("hidden");
+            document.getElementById("purchase-item").value = "";
+            document.getElementById("purchase-amount").value = "";
+        }
+
+        // ====================================================================
+        // IDEA #4: STRESS-TESTING FINANCIER & SCÉNARIOS "WHAT-IF"
+        // ====================================================================
+        function applyStressPreset(name, unexpected, fixedDelta, incomeDelta) {
+            document.getElementById("stress-unexpected").value = unexpected;
+            document.getElementById("stress-fixed-delta").value = fixedDelta;
+            document.getElementById("stress-income-delta").value = incomeDelta;
+            runStressTest(name);
+        }
+
+        async function runStressTest(customName = "Scénario personnalisé") {
+            const payload = {
+                scenario_name: customName,
+                unexpected_expense: parseFloat(document.getElementById("stress-unexpected").value || "0"),
+                fixed_bills_delta: parseFloat(document.getElementById("stress-fixed-delta").value || "0"),
+                income_delta: parseFloat(document.getElementById("stress-income-delta").value || "0"),
+                horizon_days: 60,
+                current_day: parseInt(document.getElementById("day").value || "1", 10)
+            };
+
+            try {
+                const res = await fetch(`${API_BASE}/budget/stress-test`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(payload)
+                });
+                if (!res.ok) return;
+                const data = await res.json();
+
+                const box = document.getElementById("stress-test-result");
+                box.classList.remove("hidden", "bg-emerald-950/40", "border-emerald-600", "bg-amber-950/40", "border-amber-600", "bg-rose-950/40", "border-rose-600");
+
+                const badge = document.getElementById("st-status-badge");
+                if (data.resilience_status === "safe") {
+                    box.classList.add("bg-emerald-950/40", "border-emerald-600");
+                    badge.className = "font-bold text-sm text-emerald-300";
+                    badge.textContent = `✓ Résilient (${data.scenario_name})`;
+                } else if (data.resilience_status === "warning") {
+                    box.classList.add("bg-amber-950/40", "border-amber-600");
+                    badge.className = "font-bold text-sm text-amber-300";
+                    badge.textContent = `⚠️ Marge serrée (${data.scenario_name})`;
+                } else {
+                    box.classList.add("bg-rose-950/40", "border-rose-600");
+                    badge.className = "font-bold text-sm text-rose-300";
+                    badge.textContent = `🚨 Risque de découvert (${data.scenario_name})`;
+                }
+
+                document.getElementById("st-lowest-point").textContent =
+                    `Point bas : €${data.lowest_stressed_balance.toFixed(2)} (${data.lowest_balance_date})`;
+
+                const recContainer = document.getElementById("st-recommendations");
+                recContainer.innerHTML = "";
+                data.recommendations.forEach(r => {
+                    const p = document.createElement("p");
+                    p.textContent = r;
+                    recContainer.appendChild(p);
+                });
+
+                const tbody = document.getElementById("st-timeline-body");
+                tbody.innerHTML = "";
+                data.timeline.forEach(pt => {
+                    const tr = document.createElement("tr");
+                    const isNeg = pt.stressed_balance < 0;
+                    tr.innerHTML = `
+                        <td class="py-1 text-gray-400">${pt.date} (J+${pt.day_offset})</td>
+                        <td class="py-1 text-right text-gray-300">€${pt.baseline_balance.toFixed(2)}</td>
+                        <td class="py-1 text-right font-bold ${isNeg ? "text-rose-400" : "text-white"}">€${pt.stressed_balance.toFixed(2)}</td>
+                    `;
+                    tbody.appendChild(tr);
+                });
+            } catch (e) {
+                console.error("Stress test error:", e);
+            }
+        }
+
+        // ====================================================================
+        // OBJECTIFS D'ÉPARGNE / TIRELIRES
         // ====================================================================
         async function loadSavingsGoals() {
             const container = document.getElementById("savings-goals-list");
@@ -674,7 +954,6 @@
                 });
 
                 const daysInMonth = new Date(currentCalYear, currentCalMonth, 0).getDate();
-                // Lundi = 0 ... Dimanche = 6
                 const firstWeekday = (new Date(currentCalYear, currentCalMonth - 1, 1).getDay() + 6) % 7;
                 const paydayDay = parseInt(document.getElementById("payday").value || "1", 10);
                 const clampedPayday = Math.min(paydayDay, daysInMonth);
@@ -862,8 +1141,12 @@
 
                 document.getElementById("pred-real-balance").innerText =
                     `€${pred.projected_balance_real_pace.toFixed(2)}`;
-                document.getElementById("pred-real-sub").innerText =
-                    `Basé sur votre moyenne réelle : €${pred.real_daily_burn_rate.toFixed(2)} / jour`;
+                const medianVal = Number(pred.median_daily_spend ?? pred.real_daily_burn_rate);
+                const bulkVal = Number(pred.amortized_bulk_daily ?? 0);
+                const rawMeanVal = Number(pred.raw_mean_daily_spend ?? pred.real_daily_burn_rate);
+                document.getElementById("pred-real-sub").innerText = bulkVal > 0
+                    ? `Rythme : €${pred.real_daily_burn_rate.toFixed(2)}/j (Médiane €${medianVal.toFixed(2)}/j + Courses lissées €${bulkVal.toFixed(2)}/j • Moy. brute: €${rawMeanVal.toFixed(2)}/j)`
+                    : `Médiane quotidienne : €${medianVal.toFixed(2)} / jour (Moy. brute: €${rawMeanVal.toFixed(2)}/j)`;
 
                 const tbody = document.getElementById("pred-tiers-body");
                 tbody.innerHTML = "";
@@ -1072,7 +1355,7 @@
         }
 
         // ====================================================================
-        // INGESTION FICHIERS AVEC MODALE DE PRÉVISUALISATION (IDÉES #1 & #3)
+        // INGESTION FICHIERS AVEC MODALE DE PRÉVISUALISATION
         // ====================================================================
         function handleDragOver(e) {
             e.preventDefault();
@@ -1252,6 +1535,8 @@
                 savings_target_percent: parseFloat(document.getElementById("savings").value),
                 fixed_bills: parseFloat(document.getElementById("fixed").value),
                 payday_day: parseInt(document.getElementById("payday").value || "1", 10),
+                rollover_mode: document.getElementById("rollover-mode").value,
+                round_up_savings_enabled: document.getElementById("round-up-enabled").checked,
                 current_day: parseInt(document.getElementById("day").value, 10),
                 days_in_month: totalDaysInMonth,
                 already_spent_liquid: 0.0,
@@ -1278,6 +1563,18 @@
                 document.getElementById("locked-sav").innerText = `€${budget.total_savings_amount.toFixed(2)}`;
                 document.getElementById("db-spent").innerText = `€${budget.database_spent_total.toFixed(2)}`;
                 document.getElementById("cal-reserves").innerText = `€${data.total_event_reserves.toFixed(2)}`;
+                document.getElementById("roundup-sav").innerText = `+€${(budget.round_up_savings_total || 0).toFixed(2)}`;
+
+                const surp = budget.accumulated_rollover_surplus || 0;
+                document.getElementById("rollover-surplus").innerText =
+                    `${surp >= 0 ? "+" : ""}€${surp.toFixed(2)}`;
+
+                const modeLabel = budget.rollover_mode === "carry_over"
+                    ? `Mode Report actif (Base: €${budget.base_daily_allowance.toFixed(2)}/j)`
+                    : (budget.rollover_mode === "sweep_to_savings"
+                        ? `Mode Sweep actif (€${budget.swept_rollover_savings.toFixed(2)} versés en épargne)`
+                        : `Mode Lissage actif (Base: €${budget.base_daily_allowance.toFixed(2)}/j)`);
+                document.getElementById("rollover-sub-info").innerText = modeLabel;
 
                 if (budget.cycle_start && budget.cycle_end) {
                     document.getElementById("cycle-badge").innerText =

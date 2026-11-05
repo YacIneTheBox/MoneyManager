@@ -26,6 +26,8 @@ CategoryType = Literal[
     "Other",
 ]
 
+RolloverMode = Literal["smooth", "carry_over", "sweep_to_savings"]
+
 CATEGORY_SYNONYMS = {
     "food": "Dining",
     "restaurant": "Dining",
@@ -84,6 +86,8 @@ class BudgetCalculationRequest(BaseModel):
     days_in_month: int = Field(default=30, ge=28, le=31)
     current_day: int = Field(..., ge=1, le=31, description="Day of the month (e.g. 5 for the 5th)")
     payday_day: int = Field(default=1, ge=1, le=31, description="Day of month salary arrives (1-31)")
+    rollover_mode: RolloverMode = Field(default="smooth", description="Mode de gestion du surplus journalier")
+    round_up_savings_enabled: bool = Field(default=True, description="Arrondi à l'euro supérieur activé")
     already_spent_liquid: float = Field(default=0.0, ge=0, description="Cumulative flexible spending so far")
     upcoming_event_reserves: float = Field(default=0.0, ge=0, description="Sum of funds earmarked for upcoming events")
 
@@ -97,6 +101,75 @@ class BudgetCalculationResponse(BaseModel):
     cycle_end: Optional[date] = None
     remaining_days_in_cycle: Optional[int] = None
     current_bank_balance: Optional[float] = None
+    rollover_mode: str = "smooth"
+    base_daily_allowance: float = 0.0
+    accumulated_rollover_surplus: float = 0.0
+    swept_rollover_savings: float = 0.0
+    round_up_savings_total: float = 0.0
+    median_daily_spend: float = 0.0
+    amortized_bulk_daily: float = 0.0
+    raw_mean_daily_spend: float = 0.0
+
+
+class PurchaseCheckRequest(BaseModel):
+    item_name: str = Field(default="Achat", description="Nom de l'article ou question (ex: 'Veste 90€')")
+    amount: Optional[float] = Field(default=None, gt=0, description="Montant en EUR (ou extrait du texte)")
+    current_day: Optional[int] = Field(default=None, ge=1, le=31)
+
+
+class GoalDelayImpact(BaseModel):
+    goal_id: int
+    goal_name: str
+    delay_days: int
+    new_completion_date: Optional[date] = None
+
+
+class PurchaseCheckResponse(BaseModel):
+    item_name: str
+    purchase_amount: float
+    verdict: Literal["comfortable", "tight", "danger"]
+    verdict_title: str
+    verdict_explanation: str
+    current_daily_limit: float
+    new_daily_limit: float
+    daily_limit_drop: float
+    remaining_days_in_cycle: int
+    current_bank_balance: float
+    bank_balance_after_purchase: float
+    remaining_pool_after_purchase: float
+    goals_impact: List[GoalDelayImpact] = []
+
+
+class StressTestRequest(BaseModel):
+    scenario_name: str = Field(default="Scénario What-If")
+    unexpected_expense: float = Field(default=0.0, ge=0, description="Dépense imprévue ponctuelle (€)")
+    fixed_bills_delta: float = Field(default=0.0, description="Variation des charges fixes mensuelles (€)")
+    income_delta: float = Field(default=0.0, description="Variation du revenu mensuel (€)")
+    horizon_days: int = Field(default=60, ge=7, le=365)
+    current_day: Optional[int] = Field(default=None, ge=1, le=31)
+
+
+class StressTimelinePoint(BaseModel):
+    date: date
+    day_offset: int
+    baseline_balance: float
+    stressed_balance: float
+
+
+class StressTestResponse(BaseModel):
+    scenario_name: str
+    resilience_status: Literal["safe", "warning", "overdraft"]
+    goes_into_overdraft: bool
+    overdraft_date: Optional[date] = None
+    lowest_stressed_balance: float
+    lowest_balance_date: date
+    baseline_daily_limit: float
+    stressed_daily_limit: float
+    daily_limit_delta: float
+    recommended_max_daily_spend: float
+    recommended_savings_percent_to_absorb: float
+    recommendations: List[str]
+    timeline: List[StressTimelinePoint]
 
 
 class BalancePredictionRequest(BaseModel):
@@ -130,6 +203,9 @@ class BalancePredictionResponse(BaseModel):
     projected_liquid_checking: float
     target_daily_allowance: float
     real_daily_burn_rate: float
+    median_daily_spend: float = 0.0
+    amortized_bulk_daily: float = 0.0
+    raw_mean_daily_spend: float = 0.0
     projected_balance_real_pace: float
     comparison_tiers: List[SavingsTierComparison]
 
@@ -282,6 +358,8 @@ class BudgetSettingsSchema(BaseModel):
     savings_target_percent: float = Field(default=20.0, ge=0, le=100)
     fixed_bills: float = Field(default=800.0, ge=0)
     payday_day: int = Field(default=1, ge=1, le=31)
+    rollover_mode: RolloverMode = Field(default="smooth")
+    round_up_savings_enabled: bool = Field(default=True)
     preferred_llm_model: str = Field(default="gemma2:2b")
     preferred_vision_model: str = Field(default="qwen3.5:9b")
 

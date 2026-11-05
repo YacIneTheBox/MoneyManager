@@ -71,5 +71,7 @@ class BudgetSettings(Base):
     savings_target_percent = Column(Float, default=20.0, nullable=False)
     fixed_bills = Column(Float, default=800.0, nullable=False)
     payday_day = Column(Integer, default=1, nullable=False)
+    rollover_mode = Column(String, default="smooth", nullable=False)
+    round_up_savings_enabled = Column(Boolean, default=True, nullable=False)
     preferred_llm_model = Column(String, default="gemma2:2b", nullable=False)
     preferred_vision_model = Column(String, default="qwen3.5:9b", nullable=False)
