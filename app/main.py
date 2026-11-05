@@ -677,14 +677,8 @@ def predict_balance(payload: BalancePredictionRequest, db: Session = Depends(get
             else today
         )
 
-        settings_row = _get_or_create_settings(db)
-        settings_row.current_bank_balance = round(float(payload.current_bank_balance), 2)
-        settings_row.monthly_income = payload.monthly_income
-        settings_row.savings_target_percent = payload.savings_target_percent
-        settings_row.fixed_bills = payload.fixed_bills
-        settings_row.payday_day = payload.payday_day
-        db.commit()
-
+        # Simulation pure : les réglages sont enregistrés via PUT /settings,
+        # pour qu'un curseur "Et si j'épargnais X % ?" ne modifie pas les préférences.
         upcoming_events = calendar_service.extract_cycle_events(
             ref_date, payload.target_date, db
         )
