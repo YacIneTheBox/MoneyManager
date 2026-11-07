@@ -795,11 +795,11 @@
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-obsidian-800">
                         <div>
                             <label class="block text-[11px] text-slate-400 mb-1">Modèle LLM Texte (Ollama)</label>
-                            <input type="text" id="llm-model" value="gemma2:2b" onchange="onPreferenceFieldChange()" class="w-full bg-obsidian-850 rounded-lg p-2 text-xs font-mono text-slate-200 border border-obsidian-750">
+                            <input type="text" id="llm-model" value="qwen2.5:7b-instruct" onchange="onPreferenceFieldChange()" class="w-full bg-obsidian-850 rounded-lg p-2 text-xs font-mono text-slate-200 border border-obsidian-750">
                         </div>
                         <div>
                             <label class="block text-[11px] text-slate-400 mb-1">Modèle Vision OCR (Ollama)</label>
-                            <input type="text" id="vision-model" value="qwen3.5:9b" onchange="onPreferenceFieldChange()" class="w-full bg-obsidian-850 rounded-lg p-2 text-xs font-mono text-slate-200 border border-obsidian-750">
+                            <input type="text" id="vision-model" value="gemma4:e2b" onchange="onPreferenceFieldChange()" class="w-full bg-obsidian-850 rounded-lg p-2 text-xs font-mono text-slate-200 border border-obsidian-750">
                         </div>
                     </div>
 
@@ -816,14 +816,25 @@
     <!-- ==================================================================== -->
     <div id="preview-modal" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
         <div class="bg-obsidian-900 border border-gold-400/40 rounded-2xl max-w-4xl w-full max-h-[90vh] flex flex-col shadow-2xl glow-gold">
-            <div class="p-5 border-b border-obsidian-800 flex items-center justify-between">
+            <div class="p-5 border-b border-obsidian-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
-                    <h3 class="text-base font-bold text-white flex items-center gap-2">
-                        <span>🔍</span> Prévisualisation de l'import (<span id="preview-source-label" class="text-gold-400"></span>)
-                    </h3>
-                    <p class="text-xs text-slate-400">Vérifiez et ajustez les transactions détectées avant confirmation.</p>
+                    <div class="flex items-center gap-2 flex-wrap">
+                        <h3 class="text-base font-bold text-white flex items-center gap-2">
+                            <span>🔍</span> Prévisualisation de l'import (<span id="preview-source-label" class="text-gold-400"></span>)
+                        </h3>
+                        <span id="preview-notes-badge" class="text-[10px] font-mono px-2 py-0.5 rounded-full bg-gold-400/10 text-gold-300 border border-gold-400/30"></span>
+                    </div>
+                    <p class="text-xs text-slate-400 mt-0.5">Les lignes récapitulatives ("Débit sur le mois", soldes, plafonds) ont été automatiquement filtrées.</p>
                 </div>
-                <button onclick="closePreviewModal()" class="text-slate-400 hover:text-white text-lg">✕</button>
+                <div class="flex items-center gap-2">
+                    <button onclick="deselectSuspiciousAndDuplicates()" class="px-2.5 py-1.5 rounded-lg bg-obsidian-800 hover:bg-obsidian-750 border border-obsidian-700 text-[11px] text-amber-300 font-semibold transition">
+                        Désélectionner doublons & suspects
+                    </button>
+                    <button onclick="selectAllPreviewRows()" class="px-2.5 py-1.5 rounded-lg bg-obsidian-800 hover:bg-obsidian-750 border border-obsidian-700 text-[11px] text-slate-300 font-semibold transition">
+                        Tout cocher
+                    </button>
+                    <button onclick="closePreviewModal()" class="text-slate-400 hover:text-white text-lg ml-1">✕</button>
+                </div>
             </div>
 
             <div class="flex-1 overflow-y-auto p-5">
@@ -845,13 +856,16 @@
                 </table>
             </div>
 
-            <div class="p-4 border-t border-obsidian-800 flex items-center justify-end gap-3 bg-obsidian-950/60">
-                <button onclick="closePreviewModal()" class="px-4 py-2 rounded-xl bg-obsidian-800 hover:bg-obsidian-750 text-slate-300 text-xs font-semibold">
-                    Annuler
-                </button>
-                <button onclick="confirmPreviewImport()" class="px-5 py-2 rounded-xl bg-gold-500 hover:bg-gold-400 text-obsidian-950 text-xs font-bold shadow-md">
-                    Confirmer l'import & Débiter le compte
-                </button>
+            <div class="p-4 border-t border-obsidian-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-obsidian-950/60">
+                <span id="preview-summary-stats" class="text-xs font-mono text-gold-300 font-semibold"></span>
+                <div class="flex items-center justify-end gap-3">
+                    <button onclick="closePreviewModal()" class="px-4 py-2 rounded-xl bg-obsidian-800 hover:bg-obsidian-750 text-slate-300 text-xs font-semibold">
+                        Annuler
+                    </button>
+                    <button onclick="confirmPreviewImport()" class="px-5 py-2 rounded-xl bg-gold-500 hover:bg-gold-400 text-obsidian-950 text-xs font-bold shadow-md">
+                        Confirmer l'import & Débiter le compte
+                    </button>
+                </div>
             </div>
         </div>
     </div>
@@ -1027,8 +1041,8 @@
                     document.getElementById("rollover-mode").value = s.rollover_mode || "smooth";
                     document.getElementById("round-up-enabled").checked = Boolean(s.round_up_savings_enabled);
                     document.getElementById("pred-payday-label").innerText = `le ${s.payday_day || 1}`;
-                    document.getElementById("llm-model").value = s.preferred_llm_model || "gemma2:2b";
-                    document.getElementById("vision-model").value = s.preferred_vision_model || "qwen3.5:9b";
+                    document.getElementById("llm-model").value = s.preferred_llm_model || "qwen2.5:7b-instruct";
+                    document.getElementById("vision-model").value = s.preferred_vision_model || "gemma4:e2b";
                 }
             } catch (e) {
                 console.warn("Could not load settings:", e);
@@ -1054,8 +1068,8 @@
                 payday_day: paydayVal,
                 rollover_mode: document.getElementById("rollover-mode").value,
                 round_up_savings_enabled: document.getElementById("round-up-enabled").checked,
-                preferred_llm_model: document.getElementById("llm-model").value.trim() || "gemma2:2b",
-                preferred_vision_model: document.getElementById("vision-model").value.trim() || "qwen3.5:9b"
+                preferred_llm_model: document.getElementById("llm-model").value.trim() || "qwen2.5:7b-instruct",
+                preferred_vision_model: document.getElementById("vision-model").value.trim() || "gemma4:e2b"
             };
 
             try {
@@ -1868,29 +1882,55 @@
             }
         }
 
-        function openPreviewModal(preview) {
-            pendingPreviewSourceType = preview.source_type;
-            pendingPreviewRows = preview.items.map(item => ({
-                ...item,
-                selected: !item.is_duplicate
-            }));
+        function updatePreviewSummaryStats() {
+            const statsEl = document.getElementById("preview-summary-stats");
+            if (!statsEl) return;
+            const selected = pendingPreviewRows.filter(r => r.selected && r.amount > 0);
+            const totalAmt = selected.reduce((sum, r) => sum + Number(r.amount || 0), 0);
+            statsEl.textContent = `${selected.length} / ${pendingPreviewRows.length} opération(s) sélectionnée(s) • Total à débiter : €${totalAmt.toFixed(2)}`;
+        }
 
-            document.getElementById("preview-source-label").textContent = preview.source_type.toUpperCase();
+        function deselectSuspiciousAndDuplicates() {
+            pendingPreviewRows.forEach(r => {
+                if (r.is_duplicate || r.is_suspicious) {
+                    r.selected = false;
+                }
+            });
+            renderPreviewTableRows();
+            updatePreviewSummaryStats();
+        }
+
+        function selectAllPreviewRows() {
+            pendingPreviewRows.forEach(r => {
+                r.selected = true;
+            });
+            renderPreviewTableRows();
+            updatePreviewSummaryStats();
+        }
+
+        function renderPreviewTableRows() {
             const tbody = document.getElementById("preview-table-body");
             tbody.innerHTML = "";
 
             pendingPreviewRows.forEach((row, idx) => {
                 const tr = document.createElement("tr");
-                tr.className = row.is_duplicate ? "bg-amber-950/20 text-slate-400" : "text-white";
+                tr.className = (row.is_duplicate || row.is_suspicious) ? "bg-amber-950/20 text-slate-300" : "text-white";
 
                 const catOptions = CATEGORIES.map(
                     c => `<option value="${c}" ${c === row.category ? "selected" : ""}>${c}</option>`
                 ).join("");
 
+                let statusBadge = `<span class="text-[10px] bg-emerald-950/60 border border-emerald-600 text-emerald-300 px-2 py-0.5 rounded">Nouveau</span>`;
+                if (row.is_duplicate) {
+                    statusBadge = `<span class="text-[10px] bg-amber-950/60 border border-amber-600 text-amber-300 px-2 py-0.5 rounded">Doublon</span>`;
+                } else if (row.is_suspicious) {
+                    statusBadge = `<span title="${(row.suspicion_reason || '').replace(/"/g, '&quot;')}" class="text-[10px] bg-rose-950/60 border border-rose-500 text-rose-300 px-2 py-0.5 rounded cursor-help">⚠️ Vérifier</span>`;
+                }
+
                 tr.innerHTML = `
                     <td class="py-2 pr-2">
                         <input type="checkbox" ${row.selected ? "checked" : ""} class="accent-gold-500"
-                            onchange="pendingPreviewRows[${idx}].selected = this.checked">
+                            onchange="pendingPreviewRows[${idx}].selected = this.checked; updatePreviewSummaryStats();">
                     </td>
                     <td class="py-2 px-2">
                         <input type="date" value="${row.date}"
@@ -1910,7 +1950,7 @@
                     </td>
                     <td class="py-2 px-2">
                         <input type="number" step="0.01" min="0.01" value="${Number(row.amount).toFixed(2)}"
-                            onchange="pendingPreviewRows[${idx}].amount = parseFloat(this.value || '0')"
+                            onchange="pendingPreviewRows[${idx}].amount = parseFloat(this.value || '0'); updatePreviewSummaryStats();"
                             class="w-20 bg-obsidian-850 rounded px-2 py-1 text-xs font-mono text-right text-white border border-obsidian-700">
                     </td>
                     <td class="py-2 px-2 text-center">
@@ -1918,15 +1958,30 @@
                             onchange="pendingPreviewRows[${idx}].is_recurring = this.checked">
                     </td>
                     <td class="py-2 pl-2">
-                        ${row.is_duplicate
-                            ? `<span class="text-[10px] bg-amber-950/60 border border-amber-600 text-amber-300 px-2 py-0.5 rounded">Doublon</span>`
-                            : `<span class="text-[10px] bg-emerald-950/60 border border-emerald-600 text-emerald-300 px-2 py-0.5 rounded">Nouveau</span>`
-                        }
+                        ${statusBadge}
                     </td>
                 `;
                 tbody.appendChild(tr);
             });
+        }
 
+        function openPreviewModal(preview) {
+            pendingPreviewSourceType = preview.source_type;
+            pendingPreviewRows = preview.items.map(item => ({
+                ...item,
+                selected: !item.is_duplicate && !item.is_suspicious
+            }));
+
+            document.getElementById("preview-source-label").textContent = preview.source_type.toUpperCase();
+            const notesBadge = document.getElementById("preview-notes-badge");
+            if (notesBadge) {
+                notesBadge.textContent = (preview.notes && preview.notes.length > 0)
+                    ? preview.notes.join(" • ")
+                    : "Filtre anti-récapitulatif actif";
+            }
+
+            renderPreviewTableRows();
+            updatePreviewSummaryStats();
             document.getElementById("preview-modal").classList.remove("hidden");
         }
 

@@ -315,6 +315,43 @@ class MoneyManagerTestSuite(unittest.TestCase):
         finally:
             client.delete(f"/savings-goals/{goal_id}")
 
+    def test_pdf_statement_summary_blacklist_filtering(self):
+        # Simule le texte brut d'un relevé bancaire PDF contenant des lignes récapitulatives
+        statement_text = """
+        RELEVÉ DE COMPTE N° 2026-10
+        IBAN : FR76 3000 4000 0500 0012 3456 789
+        Solde précédent au 30/09/2026 : 1 850,00 €
+        05/10/2026 CB CARREFOUR CITY -34,50 €
+        06/10/2026 PHARMACIE CENTRALE -12,80 €
+        10/10/2026 VIREMENT RECU SALAIRE +2 000,00 €
+        Débit sur le mois : -1 450,20 €
+        Débits sur le mois 820,50 EUR
+        Total des débits du mois : 1 450,20 €
+        Total des opérations : -1 450,20 €
+        Cumul des débits : 990,00 €
+        Plafond carte bancaire : 2 500,00 €
+        Plafond de retrait : 500,00 €
+        Autorisation de découvert : 400,00 €
+        Nouveau solde au 31/10/2026 : 2 402,70 €
+        Solde créditeur : 2 402,70 €
+        """
+        raw_items = self.ingestion.parse_text_lines(
+            statement_text, ref_date=date(2026, 11, 1)
+        )
+        preview = asyncio.run(
+            self.ingestion.prepare_preview_items(
+                raw_items, self.db, ref_date=date(2026, 11, 1)
+            )
+        )
+
+        # Seules les 2 vraies dépenses doivent être extraites (aucun "Débit sur le mois", ni solde, ni salaire)
+        self.assertEqual(len(preview), 2)
+        merchants = [p.clean_merchant.upper() for p in preview]
+        amounts = [p.amount for p in preview]
+        self.assertTrue(any("CARREFOUR" in m for m in merchants))
+        self.assertTrue(any("PHARMACIE" in m for m in merchants))
+        self.assertEqual(amounts, [34.50, 12.80])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

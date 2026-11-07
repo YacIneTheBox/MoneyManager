@@ -14,8 +14,8 @@ from app.schemas import ALLOWED_CATEGORIES, TransactionClassifiedResponse, norma
 load_dotenv()
 
 OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://localhost:11434")
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "gemma2:2b")
-OLLAMA_VISION_MODEL = os.getenv("OLLAMA_VISION_MODEL", "qwen3.5:9b")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:7b-instruct")
+OLLAMA_VISION_MODEL = os.getenv("OLLAMA_VISION_MODEL", "gemma4:e2b")
 
 DATE_ISO_RE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
 DATE_SLASH_RE = re.compile(r"\b0?(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{2,4}))?\b")
@@ -246,6 +246,75 @@ class LLMService:
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.vision_model = vision_model
+        self._installed_models_cache: Optional[List[Dict[str, Any]]] = None
+
+    async def discover_installed_models(self) -> List[Dict[str, Any]]:
+        if self._installed_models_cache is not None:
+            return self._installed_models_cache
+        try:
+            async with httpx.AsyncClient(timeout=3.0) as client:
+                resp = await client.get(f"{self.base_url}/api/tags")
+                if resp.status_code == 200:
+                    models_list = resp.json().get("models", [])
+                    if isinstance(models_list, list):
+                        self._installed_models_cache = models_list
+                        return models_list
+        except Exception:
+            pass
+        return []
+
+    async def _resolve_text_model(self, preferred: Optional[str] = None) -> str:
+        installed = await self.discover_installed_models()
+        installed_names = [m.get("name", "") for m in installed if m.get("name")]
+        candidates = [
+            preferred.strip() if preferred else "",
+            self.model,
+            "qwen2.5:7b-instruct",
+            "gemma4:e2b",
+            "gemma2:2b",
+        ]
+        if installed_names:
+            for cand in candidates:
+                if cand and cand in installed_names:
+                    return cand
+            return installed_names[0]
+        return next((c for c in candidates if c), "qwen2.5:7b-instruct")
+
+    async def _resolve_vision_candidates(self, preferred: Optional[str] = None) -> List[str]:
+        installed = await self.discover_installed_models()
+        installed_names = [m.get("name", "") for m in installed if m.get("name")]
+        vision_capable_installed = [
+            m.get("name", "")
+            for m in installed
+            if "vision" in (m.get("capabilities") or [])
+            or any(
+                v in (m.get("name") or "").lower()
+                for v in ("gemma4", "vl", "vision", "llava", "minicpm", "qwen3.5")
+            )
+        ]
+
+        raw_candidates = [
+            preferred.strip() if preferred else "",
+            self.vision_model,
+            "gemma4:e2b",
+            "qwen2.5-vl:7b",
+            "qwen3.5:9b",
+            "llava:latest",
+        ]
+
+        ordered: List[str] = []
+        if installed_names:
+            for c in raw_candidates:
+                if c and c in installed_names and c not in ordered:
+                    ordered.append(c)
+            for vc in vision_capable_installed:
+                if vc and vc not in ordered:
+                    ordered.append(vc)
+        if not ordered:
+            for c in raw_candidates:
+                if c and c not in ordered:
+                    ordered.append(c)
+        return ordered
 
     def _build_prompt(self, raw_transaction: str) -> str:
         safe_raw = json.dumps(raw_transaction, ensure_ascii=False)
@@ -289,13 +358,13 @@ EXPECTED JSON STRUCTURE:
         extracted_date = extract_date_from_text(raw_transaction, ref_date=ref_date)
         heuristic_match = classify_with_heuristics(raw_transaction)
 
+        chosen_model = await self._resolve_text_model(model_override)
         prompt = self._build_prompt(raw_transaction)
         payload = {
-            "model": model_override or self.model,
+            "model": chosen_model,
             "prompt": prompt,
             "stream": False,
             "format": "json",
-            "think": False,
             "options": {"temperature": 0},
         }
 
@@ -356,9 +425,9 @@ EXPECTED JSON STRUCTURE:
         self,
         image_bytes: bytes,
         vision_model: Optional[str] = None,
-    ) -> List[Dict[str, Any]]:
+    ) -> Tuple[List[Dict[str, Any]], str]:
         """
-        Utilise un modèle Vision Ollama (ex: qwen3.5:9b) pour extraire les transactions
+        Utilise un modèle Vision Ollama (ex: gemma4:e2b) pour extraire les transactions
         depuis une capture d'écran d'application bancaire ou une photo de ticket de caisse.
         """
         clean_png_bytes = _normalize_image_for_vision(image_bytes)
@@ -366,15 +435,17 @@ EXPECTED JSON STRUCTURE:
         categories_str = json.dumps(list(ALLOWED_CATEGORIES))
 
         prompt = f"""Analyze this image (bank app screenshot, meal voucher app like Swile/Edenred, bank statement, or store receipt).
-Extract ALL expense transactions visible in the image.
-Notice that dates may appear as section headers above one or more transactions (e.g. "Lundi 5 octobre", "Vendredi 2 octobre") and amounts may be on the right side with a minus sign (e.g. "-0,50 €", "-9,80 €").
-Convert all amounts to POSITIVE floats (e.g. 0.50, 9.80, 0.37) and dates to "DD/MM" format (e.g. "05/10", "02/10").
+Extract ALL individual expense transactions visible in the image.
+IMPORTANT RULES:
+1. Dates may appear as section headers above one or more transactions (e.g. "Lundi 5 octobre", "Vendredi 2 octobre") or next to each item.
+2. Amounts may be on the right side with a minus sign (e.g. "-0,50 €", "-9,80 €"). Convert all amounts to POSITIVE floats (e.g. 0.50, 9.80, 0.37).
+3. IGNORE summary lines, account balances ("Solde", "Débit sur le mois", "Total des débits", "Plafond"), and salary/credit inflows (+).
 
 Output MUST be strictly valid JSON with this structure:
 {{
   "transactions": [
     {{
-      "date": "DD/MM or DD/MM/YYYY",
+      "date": "DD/MM or French date header like Lundi 5 octobre",
       "clean_merchant": "Merchant name only (e.g. VILLEJUIF SUPERM, NEWWAI, VELIB METROPOLE)",
       "amount": 9.80,
       "category": "One of {categories_str}",
@@ -384,14 +455,7 @@ Output MUST be strictly valid JSON with this structure:
   ]
 }}"""
 
-        candidate_models = []
-        if vision_model and vision_model.strip():
-            candidate_models.append(vision_model.strip())
-        if self.vision_model not in candidate_models:
-            candidate_models.append(self.vision_model)
-        if "qwen3.5:9b" not in candidate_models:
-            candidate_models.append("qwen3.5:9b")
-
+        candidate_models = await self._resolve_vision_candidates(vision_model)
         last_err: Optional[Exception] = None
         for model_name in candidate_models:
             payload = {
@@ -400,7 +464,6 @@ Output MUST be strictly valid JSON with this structure:
                 "images": [b64_image],
                 "stream": False,
                 "format": "json",
-                "think": False,
                 "options": {"temperature": 0},
             }
             try:
@@ -411,18 +474,78 @@ Output MUST be strictly valid JSON with this structure:
                     data = json.loads(raw_json)
                     txs = data.get("transactions", [])
                     if isinstance(txs, list) and len(txs) > 0:
-                        return txs
+                        return txs, model_name
             except Exception as e:
                 last_err = e
                 continue
 
         if last_err:
             raise last_err
-        return []
+        return [], ""
+
+    async def extract_transactions_from_statement_text(
+        self,
+        statement_text: str,
+        model_override: Optional[str] = None,
+    ) -> Tuple[List[Dict[str, Any]], str]:
+        """
+        Utilise le modèle LLM texte (ex: qwen2.5:7b-instruct) pour structurer un relevé bancaire PDF complexe
+        en excluant formellement les lignes de totaux ("Débit sur le mois", "Solde au...", "Total des débits").
+        """
+        chosen_model = await self._resolve_text_model(model_override)
+        categories_str = json.dumps(list(ALLOWED_CATEGORIES))
+        trimmed_text = statement_text[:12000]
+
+        prompt = f"""Tu es un expert en extraction de relevés bancaires français.
+Voici le texte brut extrait d'un relevé de compte PDF :
+---
+{trimmed_text}
+---
+
+RÈGLES STRICTES :
+1. Extrais UNIQUEMENT les opérations individuelles de dépenses (achats carte, prélèvements, virements émis).
+2. EXCLUS FORMELLEMENT toutes les lignes récapitulatives ou de synthèse :
+   - "Débit sur le mois", "Débits sur le mois", "Total des débits", "Total des opérations", "Cumul débits"
+   - "Solde précédent", "Nouveau solde", "Solde au ...", "Solde créditeur", "Solde débiteur"
+   - "Plafond carte", "Autorisation de découvert", "Frais bancaires cumulés"
+   - Les entrées d'argent (salaires, virements reçus, remboursements).
+3. Convertis tous les montants en nombres décimaux POSITIFS (ex: 14.50).
+4. Choisis 'category' parmi : {categories_str}.
+
+Réponds UNIQUEMENT en JSON valide sous cette forme :
+{{
+  "transactions": [
+    {{
+      "date": "DD/MM/YYYY ou DD/MM",
+      "clean_merchant": "Nom propre du commerçant",
+      "amount": 14.50,
+      "category": "Groceries",
+      "is_recurring": false,
+      "raw_text": "Ligne brute d'origine"
+    }}
+  ]
+}}"""
+
+        payload = {
+            "model": chosen_model,
+            "prompt": prompt,
+            "stream": False,
+            "format": "json",
+            "options": {"temperature": 0},
+        }
+        async with httpx.AsyncClient(timeout=45.0) as client:
+            response = await client.post(f"{self.base_url}/api/generate", json=payload)
+            response.raise_for_status()
+            data = json.loads(response.json().get("response", "{}"))
+            txs = data.get("transactions", [])
+            if isinstance(txs, list):
+                return txs, chosen_model
+        return [], chosen_model
 
     async def estimate_event_cost(
         self, event_title: str, model_override: Optional[str] = None
     ) -> float:
+        chosen_model = await self._resolve_text_model(model_override)
         safe_title = json.dumps(event_title, ensure_ascii=False)
         prompt = f"""Evaluate the following calendar event and estimate its cost in EUR.
 
@@ -440,11 +563,10 @@ EXPECTED JSON STRUCTURE:
 }}"""
 
         payload = {
-            "model": model_override or self.model,
+            "model": chosen_model,
             "prompt": prompt,
             "stream": False,
             "format": "json",
-            "think": False,
             "options": {"temperature": 0},
         }
 

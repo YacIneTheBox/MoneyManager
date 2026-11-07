@@ -145,12 +145,23 @@ def _get_or_create_settings(db: Session) -> models.BudgetSettings:
             payday_day=1,
             rollover_mode="smooth",
             round_up_savings_enabled=True,
-            preferred_llm_model="gemma2:2b",
-            preferred_vision_model="qwen3.5:9b",
+            preferred_llm_model="qwen2.5:7b-instruct",
+            preferred_vision_model="gemma4:e2b",
         )
         db.add(row)
         db.commit()
         db.refresh(row)
+    else:
+        changed = False
+        if row.preferred_llm_model in ("gemma2:2b", "", None):
+            row.preferred_llm_model = "qwen2.5:7b-instruct"
+            changed = True
+        if row.preferred_vision_model in ("qwen3.5:9b", "", None):
+            row.preferred_vision_model = "gemma4:e2b"
+            changed = True
+        if changed:
+            db.commit()
+            db.refresh(row)
     return row
 
 
@@ -213,8 +224,8 @@ def update_settings(payload: BudgetSettingsSchema, db: Session = Depends(get_db)
     row.payday_day = max(1, min(31, int(payload.payday_day)))
     row.rollover_mode = payload.rollover_mode
     row.round_up_savings_enabled = bool(payload.round_up_savings_enabled)
-    row.preferred_llm_model = payload.preferred_llm_model.strip() or "gemma2:2b"
-    row.preferred_vision_model = payload.preferred_vision_model.strip() or "qwen3.5:9b"
+    row.preferred_llm_model = payload.preferred_llm_model.strip() or "qwen2.5:7b-instruct"
+    row.preferred_vision_model = payload.preferred_vision_model.strip() or "gemma4:e2b"
     db.commit()
     db.refresh(row)
     return BudgetSettingsSchema(
@@ -832,9 +843,16 @@ async def _extract_raw_items_from_upload(
     if filename.endswith(".csv") or "csv" in content_type:
         source_type = "csv"
         raw_items = ingestion_service.parse_csv_bytes(content, ref_date=today)
+        notes.append("Extrait via parser CSV structuré + Filtre anti-récapitulatif")
     elif filename.endswith(".pdf") or "pdf" in content_type:
         source_type = "pdf"
-        raw_items = ingestion_service.parse_pdf_bytes(content, ref_date=today)
+        raw_items, pdf_notes = await ingestion_service.parse_pdf_bytes_smart(
+            content,
+            ref_date=today,
+            llm_model=settings_row.preferred_llm_model,
+            vision_model=settings_row.preferred_vision_model,
+        )
+        notes.extend(pdf_notes)
     elif (
         filename.endswith((".png", ".jpg", ".jpeg", ".webp", ".bmp"))
         or content_type.startswith("image/")
@@ -938,12 +956,19 @@ async def preview_transaction_file(
         ref_date=today,
         llm_model=settings_row.preferred_llm_model,
     )
+    if not preview_items:
+        raise HTTPException(
+            status_code=400,
+            detail="Aucune transaction valide retenue après filtrage des lignes récapitulatives (soldes / totaux).",
+        )
     dup_count = sum(1 for item in preview_items if item.is_duplicate)
+    susp_count = sum(1 for item in preview_items if item.is_suspicious)
 
     return IngestionPreviewResponse(
         source_type=source_type,
         items=preview_items,
         duplicate_count=dup_count,
+        suspicious_count=susp_count,
         notes=notes,
     )
 

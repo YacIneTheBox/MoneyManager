@@ -286,6 +286,8 @@ class PreviewTransactionItem(BaseModel):
     is_recurring: bool = False
     raw_text: str
     is_duplicate: bool = False
+    is_suspicious: bool = False
+    suspicion_reason: Optional[str] = None
 
     @field_validator("amount", mode="before")
     @classmethod
@@ -302,6 +304,7 @@ class IngestionPreviewResponse(BaseModel):
     source_type: Literal["csv", "pdf", "image"]
     items: List[PreviewTransactionItem]
     duplicate_count: int = 0
+    suspicious_count: int = 0
     notes: List[str] = []
 
 
@@ -360,8 +363,8 @@ class BudgetSettingsSchema(BaseModel):
     payday_day: int = Field(default=1, ge=1, le=31)
     rollover_mode: RolloverMode = Field(default="smooth")
     round_up_savings_enabled: bool = Field(default=True)
-    preferred_llm_model: str = Field(default="gemma2:2b")
-    preferred_vision_model: str = Field(default="qwen3.5:9b")
+    preferred_llm_model: str = Field(default="qwen2.5:7b-instruct")
+    preferred_vision_model: str = Field(default="gemma4:e2b")
 
 
 class FixedBillCreate(BaseModel):
