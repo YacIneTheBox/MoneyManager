@@ -568,10 +568,6 @@ class IngestionService:
 
         return extracted_text
 
-    def parse_pdf_bytes(self, content: bytes, ref_date: Optional[date] = None) -> List[Dict[str, Any]]:
-        extracted_text = self._extract_pdf_text(content)
-        return self.parse_text_lines(extracted_text, ref_date=ref_date)
-
     async def parse_pdf_bytes_smart(
         self,
         content: bytes,
@@ -744,7 +740,12 @@ class IngestionService:
         except Exception as e:
             notes.append(f"Vision IA indisponible ({str(e)[:80]}), bascule sur OCR local.")
 
-        for lang_args in (["-l", "afr", "--psm", "6"], ["--psm", "6"]):
+        for lang_args in (
+            ["-l", "fra", "--psm", "6"],
+            ["-l", "eng", "--psm", "6"],
+            ["-l", "afr", "--psm", "6"],
+            ["--psm", "6"],
+        ):
             try:
                 proc = subprocess.run(
                     ["tesseract", "stdin", "stdout", *lang_args],
@@ -753,12 +754,17 @@ class IngestionService:
                     timeout=20,
                     check=False,
                 )
+                if proc.returncode != 0:
+                    continue
                 ocr_text = _decode_bytes(proc.stdout)
                 if ocr_text.strip():
                     parsed = self.parse_text_lines(ocr_text, ref_date=ref_date)
                     if parsed:
                         notes.append("Extrait via OCR Tesseract local")
                         return parsed, notes
+            except FileNotFoundError:
+                notes.append("Tesseract OCR non installé sur le système.")
+                break
             except Exception as e:
                 notes.append(f"Erreur OCR: {str(e)}")
                 break

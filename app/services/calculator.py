@@ -101,11 +101,6 @@ class BudgetEngine:
         return round(total_round_up, 2)
 
     @staticmethod
-    def get_monthly_spent_liquid(db: Session, ref_date: date, payday_day: int = 1) -> float:
-        cycle_start, cycle_end = BudgetEngine.get_payday_cycle_bounds(ref_date, payday_day)
-        return BudgetEngine.get_cycle_spent_liquid(db, cycle_start, cycle_end)
-
-    @staticmethod
     def get_daily_burn_rate_stats(
         db: Session, ref_date: date, payday_day: int = 1
     ) -> Dict[str, float]:
@@ -225,11 +220,6 @@ class BudgetEngine:
             "raw_mean_daily_spend": raw_mean,
             "unamortized_bulk_excess": unamortized_bulk_excess,
         }
-
-    @staticmethod
-    def get_recent_daily_burn_rate(db: Session, ref_date: date, payday_day: int = 1) -> float:
-        stats = BudgetEngine.get_daily_burn_rate_stats(db, ref_date, payday_day)
-        return stats["smart_burn_rate"]
 
     @staticmethod
     def calculate_daily_limit(

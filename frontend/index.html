@@ -1456,13 +1456,41 @@
                     const dayEvs = eventsByDay[day] || [];
                     dayEvs.forEach(ev => {
                         const evPill = document.createElement("div");
-                        evPill.className = "text-[10px] bg-obsidian-900 border border-obsidian-700/90 rounded px-1.5 py-0.5 text-slate-200 flex items-center justify-between group";
+                        evPill.className = "text-[10px] bg-obsidian-900 border border-obsidian-700/90 rounded px-1.5 py-0.5 text-slate-200 flex items-center justify-between gap-1 group";
                         evPill.title = `${ev.title} (Coût : €${Number(ev.estimated_cost).toFixed(2)})`;
 
-                        evPill.innerHTML = `
-                            <span class="truncate max-w-[70px]">${ev.title}</span>
-                            <span class="font-mono text-gold-400 ml-1">€${Number(ev.estimated_cost).toFixed(0)}</span>
-                        `;
+                        const titleSpan = document.createElement("span");
+                        titleSpan.className = "truncate max-w-[65px]";
+                        titleSpan.textContent = ev.title;
+
+                        const rightBox = document.createElement("div");
+                        rightBox.className = "flex items-center gap-0.5 shrink-0";
+
+                        const euroPrefix = document.createElement("span");
+                        euroPrefix.className = "font-mono text-gold-400";
+                        euroPrefix.textContent = "€";
+
+                        const costInput = document.createElement("input");
+                        costInput.type = "number";
+                        costInput.min = "0";
+                        costInput.step = "1";
+                        costInput.value = Number(ev.estimated_cost).toFixed(0);
+                        costInput.className = "w-8 bg-transparent font-mono text-gold-400 text-right focus:outline-none focus:bg-obsidian-800 rounded px-0.5";
+                        costInput.title = "Modifier le coût estimé (€)";
+                        costInput.onchange = () => updateCalendarEventCost(ev.id, costInput.value);
+
+                        const delBtn = document.createElement("button");
+                        delBtn.type = "button";
+                        delBtn.className = "text-slate-500 hover:text-rose-400 opacity-0 group-hover:opacity-100 transition ml-0.5 font-bold leading-none";
+                        delBtn.textContent = "×";
+                        delBtn.title = "Supprimer l'événement";
+                        delBtn.onclick = (e) => {
+                            e.stopPropagation();
+                            deleteCalendarEvent(ev.id);
+                        };
+
+                        rightBox.append(euroPrefix, costInput, delBtn);
+                        evPill.append(titleSpan, rightBox);
                         evList.appendChild(evPill);
                     });
                     cell.appendChild(evList);

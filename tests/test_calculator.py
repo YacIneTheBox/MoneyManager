@@ -1,5 +1,4 @@
 from datetime import date
-import pytest
 
 from app import models
 from app.schemas import BudgetCalculationRequest

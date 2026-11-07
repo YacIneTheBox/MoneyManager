@@ -1,6 +1,6 @@
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import List, Optional, Union
+from typing import List, Union
 import uuid
 from icalendar import Calendar, Event as ICalEvent
 from sqlalchemy.orm import Session
@@ -119,50 +119,10 @@ class CalendarService:
             ical_ev.add("summary", ev.title)
             ical_ev.add("dtstart", ev.date)
             ical_ev.add("dtend", ev.date + timedelta(days=1))
-            ical_ev.add("dtstamp", datetime.utcnow())
+            ical_ev.add("dtstamp", datetime.now(timezone.utc))
             cal.add_component(ical_ev)
 
         self.ics_file_path.write_bytes(cal.to_ical())
-
-    def extract_month_events(
-        self, reference_date: date, db: Optional[Session] = None
-    ) -> list[UpcomingEvent]:
-        if db is not None:
-            self.sync_ics_to_db(db)
-            rows = (
-                db.query(models.CalendarEvent)
-                .filter(models.CalendarEvent.date >= reference_date)
-                .order_by(models.CalendarEvent.date.asc())
-                .all()
-            )
-            return [
-                UpcomingEvent(
-                    id=r.id,
-                    title=r.title,
-                    date=r.date,
-                    estimated_cost=round(float(r.estimated_cost), 2),
-                )
-                for r in rows
-                if r.date.year == reference_date.year and r.date.month == reference_date.month
-            ]
-
-        extracted: list[UpcomingEvent] = []
-        for _, summary, event_dt, event_end_dt in self.parse_all_ics_events():
-            is_in_target_month = (
-                event_dt.year == reference_date.year and event_dt.month == reference_date.month
-            )
-            is_upcoming_or_ongoing = event_dt >= reference_date or event_end_dt > reference_date
-            if is_in_target_month and is_upcoming_or_ongoing:
-                extracted.append(
-                    UpcomingEvent(
-                        title=summary,
-                        date=event_dt,
-                        estimated_cost=0.0,
-                    )
-                )
-
-        extracted.sort(key=lambda e: e.date)
-        return extracted
 
     def extract_cycle_events(
         self, start_date: date, end_date: date, db: Session

@@ -1,7 +1,3 @@
-from datetime import date
-import pytest
-
-
 def test_api_settings_and_health(client):
     r_health = client.get("/health")
     assert r_health.status_code == 200

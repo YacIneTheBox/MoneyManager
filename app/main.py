@@ -99,13 +99,13 @@ def _ensure_schema_migrations() -> None:
             if "preferred_llm_model" not in cols:
                 conn.execute(
                     text(
-                        "ALTER TABLE budget_settings ADD COLUMN preferred_llm_model VARCHAR DEFAULT 'gemma2:2b' NOT NULL"
+                        "ALTER TABLE budget_settings ADD COLUMN preferred_llm_model VARCHAR DEFAULT 'qwen2.5:7b-instruct' NOT NULL"
                     )
                 )
             if "preferred_vision_model" not in cols:
                 conn.execute(
                     text(
-                        "ALTER TABLE budget_settings ADD COLUMN preferred_vision_model VARCHAR DEFAULT 'qwen3.5:9b' NOT NULL"
+                        "ALTER TABLE budget_settings ADD COLUMN preferred_vision_model VARCHAR DEFAULT 'gemma4:e2b' NOT NULL"
                     )
                 )
 
