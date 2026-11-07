@@ -64,6 +64,9 @@ db.sqlite3
 db.sqlite3-journal
 Execution.txt
 
+# Knowledge graph / Analysis artifacts:
+graphify-out/
+
 # Flask stuff:
 instance/
 .webassets-cache
