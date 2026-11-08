@@ -183,10 +183,24 @@ def _sync_fixed_bills_total(db: Session) -> Optional[float]:
 
 @app.get("/", include_in_schema=False)
 def serve_frontend():
+    dist_index = BASE_DIR / "frontend" / "dist" / "index.html"
+    if dist_index.exists():
+        return FileResponse(dist_index)
     index_path = BASE_DIR / "frontend" / "index.html"
     if index_path.exists():
         return FileResponse(index_path)
+    legacy_path = BASE_DIR / "frontend" / "index.legacy.html"
+    if legacy_path.exists():
+        return FileResponse(legacy_path)
     return {"message": "Frontend not found. Visit /docs for API documentation."}
+
+
+@app.get("/assets/{file_path:path}", include_in_schema=False)
+def serve_dist_assets(file_path: str):
+    asset_file = BASE_DIR / "frontend" / "dist" / "assets" / file_path
+    if asset_file.exists() and asset_file.is_file():
+        return FileResponse(asset_file)
+    raise HTTPException(status_code=404, detail="Asset not found")
 
 
 @app.get("/health")

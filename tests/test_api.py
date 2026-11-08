@@ -7,6 +7,11 @@ def test_api_settings_and_health(client):
     assert r_set.status_code == 200
     assert "current_bank_balance" in r_set.json()
 
+    # Vérification de la livraison du frontend SPA
+    r_root = client.get("/")
+    assert r_root.status_code == 200
+    assert "<div id=\"root\"></div>" in r_root.text or "Aura" in r_root.text
+
 
 def test_api_savings_goals_and_interactive_calendar(client):
     # 1. Création d'une tirelire

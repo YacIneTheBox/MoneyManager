@@ -89,19 +89,33 @@ python3 -m venv .venv
 source .venv/bin/activate
 ```
 
-### 2. Installer les dépendances
+### 2. Installer les dépendances (Backend & Frontend)
 
 ```bash
+# Dépendances Python
 pip install -r requirements.txt
+
+# Dépendances Frontend (React + Vite + TypeScript)
+cd frontend
+npm install
+npm run build
+cd ..
 ```
 
 ### 3. Lancer l'application
 
 ```bash
+# Option A : Mode Production (FastAPI sert le frontend compilé)
 uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
-```
+# Ouvrez ensuite http://localhost:8000
 
-Ouvrez ensuite votre navigateur sur **[http://localhost:8000](http://localhost:8000)**.
+# Option B : Mode Développement Frontend (avec Hot Module Reloading)
+# Terminal 1 : Backend
+uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+# Terminal 2 : Frontend Vite HMR
+cd frontend && npm run dev
+# Ouvrez http://localhost:5173
+```
 
 ---
 
@@ -137,7 +151,20 @@ MoneyManager/
 │       ├── calendar_service.py  # Synchronisation des fichiers .ics
 │       └── llm_client.py        # Client Ollama local, autodiscovery et prompts sécurisés
 ├── frontend/
-│   └── index.html               # SPA moderne 6 onglets (Obsidian & Or)
+│   ├── src/
+│   │   ├── components/          # Composants modulaires (Dashboard, Simulators, Calendar, etc.)
+│   │   ├── context/             # État applicatif centralisé (BudgetContext)
+│   │   ├── services/            # Client API typé (Fetch natif)
+│   │   ├── types/               # Typages TypeScript stricts synchronisés avec Pydantic
+│   │   ├── App.tsx              # Coquille applicative et routage par onglets
+│   │   ├── main.tsx             # Point d'entrée React 18
+│   │   └── index.css            # Directives Tailwind compilées et thèmes
+│   ├── dist/                    # Assets de production compilés et minifiés
+│   ├── package.json             # Dépendances Vite, React, Lucide, Tailwind
+│   ├── vite.config.ts           # Configuration Vite et proxy API
+│   ├── tailwind.config.js       # Palette Obsidian & Or, typographies
+│   ├── index.html               # Modèle HTML racine
+│   └── index.legacy.html        # Sauvegarde d'archive du frontend monolithique initial
 ├── tests/
 │   ├── conftest.py              # Fixtures pytest et base de test en mémoire
 │   ├── test_api.py              # Tests des endpoints HTTP FastAPI
