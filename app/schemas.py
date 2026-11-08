@@ -109,6 +109,8 @@ class BudgetCalculationResponse(BaseModel):
     median_daily_spend: float = 0.0
     amortized_bulk_daily: float = 0.0
     raw_mean_daily_spend: float = 0.0
+    raw_daily_limit: float = 0.0
+    daily_deficit: float = 0.0
 
 
 class PurchaseCheckRequest(BaseModel):

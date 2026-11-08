@@ -65,6 +65,8 @@ export interface BudgetCalculationResponse {
   median_daily_spend: number;
   amortized_bulk_daily: number;
   raw_mean_daily_spend: number;
+  raw_daily_limit?: number;
+  daily_deficit?: number;
 }
 
 export interface Transaction {

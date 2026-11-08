@@ -275,8 +275,12 @@ class BudgetEngine:
 
         total_savings_with_extras = base_savings + swept_savings + effective_round_up
 
+        raw_limit = round(daily_limit, 2)
+        effective_limit = max(0.0, raw_limit)
+        daily_deficit = round(abs(raw_limit), 2) if raw_limit < 0 else 0.0
+
         return BudgetCalculationResponse(
-            daily_liquid_limit=round(daily_limit, 2),
+            daily_liquid_limit=effective_limit,
             total_savings_amount=round(total_savings_with_extras, 2),
             remaining_liquid_pool=round(remaining_pool, 2),
             database_spent_total=round(data.already_spent_liquid, 2),
@@ -291,6 +295,8 @@ class BudgetEngine:
             median_daily_spend=burn_stats.get("median_daily_spend", 0.0) if burn_stats else 0.0,
             amortized_bulk_daily=burn_stats.get("amortized_bulk_daily", 0.0) if burn_stats else 0.0,
             raw_mean_daily_spend=burn_stats.get("raw_mean_daily_spend", 0.0) if burn_stats else 0.0,
+            raw_daily_limit=raw_limit,
+            daily_deficit=daily_deficit,
         )
 
     @staticmethod

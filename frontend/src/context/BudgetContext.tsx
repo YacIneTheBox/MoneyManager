@@ -27,7 +27,7 @@ interface BudgetContextType {
   syncing: boolean;
   notification: NotificationState | null;
   refreshAll: () => Promise<void>;
-  syncBudget: () => Promise<void>;
+  syncBudget: (activeSettings?: BudgetSettings) => Promise<void>;
   updateSettings: (newSettings: BudgetSettings) => Promise<void>;
   showNotification: (message: string, type?: 'success' | 'error' | 'info') => void;
   clearNotification: () => void;
@@ -101,41 +101,43 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   }, [showNotification]);
 
-  const syncBudget = useCallback(async () => {
-    if (!settings) return;
-    try {
-      setSyncing(true);
-      const now = new Date();
-      const currentDay = now.getDate();
-      const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+  const syncBudget = useCallback(
+    async (activeSettingsParam?: BudgetSettings) => {
+      try {
+        setSyncing(true);
+        const currentSettings = activeSettingsParam || (await api.getSettings());
+        setSettings(currentSettings);
 
-      const [syncResult, fetchedSettings, fetchedTxs] = await Promise.all([
-        api.syncCalendarBudget({
-          monthly_income: settings.monthly_income,
-          savings_target_percent: settings.savings_target_percent,
-          fixed_bills: settings.fixed_bills,
-          days_in_month: daysInMonth,
-          current_day: currentDay,
-          payday_day: settings.payday_day,
-          rollover_mode: settings.rollover_mode,
-          round_up_savings_enabled: settings.round_up_savings_enabled,
-          already_spent_liquid: 0,
-          upcoming_event_reserves: 0,
-        }),
-        api.getSettings(),
-        api.getTransactions(),
-      ]);
+        const now = new Date();
+        const currentDay = now.getDate();
+        const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
 
-      setBudget(syncResult.recalculated_budget);
-      setSettings(fetchedSettings);
-      setTransactions(fetchedTxs);
-      showNotification('Budget et calendrier synchronisés', 'success');
-    } catch (err) {
-      showNotification(err instanceof Error ? err.message : 'Échec de synchronisation du budget', 'error');
-    } finally {
-      setSyncing(false);
-    }
-  }, [settings, showNotification]);
+        const [syncResult, fetchedTxs] = await Promise.all([
+          api.syncCalendarBudget({
+            monthly_income: currentSettings.monthly_income,
+            savings_target_percent: currentSettings.savings_target_percent,
+            fixed_bills: currentSettings.fixed_bills,
+            days_in_month: daysInMonth,
+            current_day: currentDay,
+            payday_day: currentSettings.payday_day,
+            rollover_mode: currentSettings.rollover_mode,
+            round_up_savings_enabled: currentSettings.round_up_savings_enabled,
+            already_spent_liquid: 0,
+            upcoming_event_reserves: 0,
+          }),
+          api.getTransactions(),
+        ]);
+
+        setBudget(syncResult.recalculated_budget);
+        setTransactions(fetchedTxs);
+      } catch (err) {
+        showNotification(err instanceof Error ? err.message : 'Échec de synchronisation du budget', 'error');
+      } finally {
+        setSyncing(false);
+      }
+    },
+    [showNotification]
+  );
 
   const handleUpdateSettings = useCallback(
     async (newSettings: BudgetSettings) => {
@@ -144,7 +146,7 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const updated = await api.updateSettings(newSettings);
         setSettings(updated);
         showNotification('Paramètres enregistrés avec succès', 'success');
-        await syncBudget();
+        await syncBudget(updated);
       } catch (err) {
         showNotification(err instanceof Error ? err.message : 'Erreur lors de la sauvegarde des paramètres', 'error');
       } finally {

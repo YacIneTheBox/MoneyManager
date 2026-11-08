@@ -38,6 +38,21 @@ export const SettingsTab: React.FC = () => {
     }
   }, [settings]);
 
+  const handleSelectRolloverMode = async (mode: RolloverMode) => {
+    setRolloverMode(mode);
+    await updateSettings({
+      current_bank_balance: parseFloat(bankBalance) || 0,
+      monthly_income: parseFloat(income) || 2000,
+      savings_target_percent: parseFloat(savingsPct) || 20,
+      fixed_bills: parseFloat(fixedBills) || 0,
+      payday_day: Math.max(1, Math.min(31, parseInt(paydayDay, 10) || 1)),
+      rollover_mode: mode,
+      round_up_savings_enabled: roundUpEnabled,
+      preferred_llm_model: llmModel.trim(),
+      preferred_vision_model: visionModel.trim(),
+    });
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     await updateSettings({
@@ -176,54 +191,74 @@ export const SettingsTab: React.FC = () => {
             </h4>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
-              <label
-                onClick={() => setRolloverMode('smooth')}
-                className={`p-3.5 rounded-xl border cursor-pointer transition flex flex-col justify-between ${
+              <button
+                type="button"
+                onClick={() => handleSelectRolloverMode('smooth')}
+                className={`p-3.5 rounded-xl border cursor-pointer transition flex flex-col justify-between text-left ${
                   rolloverMode === 'smooth'
-                    ? 'bg-obsidian-850 border-gold-400/50 shadow-gold-subtle'
+                    ? 'bg-obsidian-850 border-gold-400 shadow-gold-glow'
                     : 'bg-obsidian-950 border-obsidian-800 hover:border-obsidian-750'
                 }`}
               >
                 <div>
-                  <span className="font-bold text-white block mb-1">1. Lissage (Smooth)</span>
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="font-bold text-white">1. Lissage (Smooth)</span>
+                    {rolloverMode === 'smooth' && (
+                      <span className="text-[10px] text-gold-400 font-bold font-mono">✓ ACTIF</span>
+                    )}
+                  </div>
                   <p className="text-[11px] text-slate-400 leading-relaxed">
                     Le solde disponible est lissé équitablement sur tous les jours restants du cycle.
                   </p>
                 </div>
                 <span className="text-[10px] text-gold-400 font-semibold mt-2 block">Recommandé</span>
-              </label>
+              </button>
 
-              <label
-                onClick={() => setRolloverMode('carry_over')}
-                className={`p-3.5 rounded-xl border cursor-pointer transition flex flex-col justify-between ${
+              <button
+                type="button"
+                onClick={() => handleSelectRolloverMode('carry_over')}
+                className={`p-3.5 rounded-xl border cursor-pointer transition flex flex-col justify-between text-left ${
                   rolloverMode === 'carry_over'
-                    ? 'bg-obsidian-850 border-gold-400/50 shadow-gold-subtle'
+                    ? 'bg-obsidian-850 border-gold-400 shadow-gold-glow'
                     : 'bg-obsidian-950 border-obsidian-800 hover:border-obsidian-750'
                 }`}
               >
                 <div>
-                  <span className="font-bold text-white block mb-1">2. Report Direct</span>
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="font-bold text-white">2. Report Direct</span>
+                    {rolloverMode === 'carry_over' && (
+                      <span className="text-[10px] text-gold-400 font-bold font-mono">✓ ACTIF</span>
+                    )}
+                  </div>
                   <p className="text-[11px] text-slate-400 leading-relaxed">
                     Tout euro non dépensé hier s'ajoute directement à la dotation libre d'aujourd'hui.
                   </p>
                 </div>
-              </label>
+                <span className="text-[10px] text-slate-500 font-semibold mt-2 block">Ponctuel</span>
+              </button>
 
-              <label
-                onClick={() => setRolloverMode('sweep_to_savings')}
-                className={`p-3.5 rounded-xl border cursor-pointer transition flex flex-col justify-between ${
+              <button
+                type="button"
+                onClick={() => handleSelectRolloverMode('sweep_to_savings')}
+                className={`p-3.5 rounded-xl border cursor-pointer transition flex flex-col justify-between text-left ${
                   rolloverMode === 'sweep_to_savings'
-                    ? 'bg-obsidian-850 border-gold-400/50 shadow-gold-subtle'
+                    ? 'bg-obsidian-850 border-gold-400 shadow-gold-glow'
                     : 'bg-obsidian-950 border-obsidian-800 hover:border-obsidian-750'
                 }`}
               >
                 <div>
-                  <span className="font-bold text-white block mb-1">3. Épargne Forcée</span>
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="font-bold text-white">3. Épargne Forcée</span>
+                    {rolloverMode === 'sweep_to_savings' && (
+                      <span className="text-[10px] text-gold-400 font-bold font-mono">✓ ACTIF</span>
+                    )}
+                  </div>
                   <p className="text-[11px] text-slate-400 leading-relaxed">
                     Tout excédent des jours passés est automatiquement verrouillé et basculé en épargne.
                   </p>
                 </div>
-              </label>
+                <span className="text-[10px] text-emerald-400 font-semibold mt-2 block">Discipline</span>
+              </button>
             </div>
 
             {/* Checkbox Micro-épargne */}

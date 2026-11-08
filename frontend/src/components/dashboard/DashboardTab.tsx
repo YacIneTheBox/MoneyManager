@@ -41,6 +41,7 @@ export const DashboardTab: React.FC<{ onNavigateToTab: (tab: any) => void }> = (
   };
 
   const dailyLimit = budget?.daily_liquid_limit ?? 0;
+  const hasDeficit = Boolean(budget?.daily_deficit && budget.daily_deficit > 0);
   const bankBalance = settings?.current_bank_balance ?? 0;
   const remainingPool = budget?.remaining_liquid_pool ?? 0;
   const remainingDays = budget?.remaining_days_in_cycle ?? 30;
@@ -61,27 +62,46 @@ export const DashboardTab: React.FC<{ onNavigateToTab: (tab: any) => void }> = (
           <div>
             <div className="flex items-center justify-between mb-4">
               <div className="flex items-center gap-2">
-                <span className="w-2.5 h-2.5 rounded-full bg-gold-400 animate-pulse" />
+                <span className={`w-2.5 h-2.5 rounded-full ${hasDeficit ? 'bg-rose-400' : 'bg-gold-400'} animate-pulse`} />
                 <span className="text-xs font-bold uppercase tracking-wider text-gold-400 font-mono">
                   Dotation Journalière Intelligente
                 </span>
               </div>
-              <span className="text-[11px] font-mono px-2.5 py-1 rounded-full bg-obsidian-800 text-slate-300 border border-obsidian-750">
-                Mode : {budget?.rollover_mode || 'smooth'}
-              </span>
+              <button
+                onClick={() => onNavigateToTab('settings')}
+                title="Changer le mode de report dans les paramètres"
+                className="text-[11px] font-mono px-2.5 py-1 rounded-full bg-obsidian-800 hover:bg-obsidian-750 text-gold-300 border border-obsidian-750 hover:border-gold-400/40 transition cursor-pointer"
+              >
+                Mode : {budget?.rollover_mode === 'smooth' ? 'Lissage' : budget?.rollover_mode === 'carry_over' ? 'Report Direct' : 'Épargne Forcée'}
+              </button>
             </div>
 
             <div className="flex items-baseline gap-2 mb-2">
-              <span className="text-4xl sm:text-6xl font-black font-mono tracking-tight text-white">
+              <span className={`text-4xl sm:text-6xl font-black font-mono tracking-tight ${hasDeficit ? 'text-rose-400' : 'text-white'}`}>
                 {dailyLimit.toFixed(2)}
               </span>
               <span className="text-2xl sm:text-3xl font-extrabold text-gold-400">€</span>
               <span className="text-xs text-slate-400 ml-1">/ jour jusqu'à la paie</span>
             </div>
 
-            <p className="text-xs text-slate-400 mb-6 max-w-lg">
-              Montant libre à dépenser aujourd'hui sans entamer votre épargne cible ni vos réserves de factures.
-            </p>
+            {hasDeficit ? (
+              <div className="mb-5 p-3 rounded-xl bg-rose-950/40 border border-rose-500/30 flex items-start gap-2.5 text-xs text-rose-300">
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                <div>
+                  <span className="font-bold block">
+                    Dotation plafonnée à 0,00 € : Dépassement de {budget?.daily_deficit?.toFixed(2)} € sur les jours passés
+                  </span>
+                  <p className="text-[11px] opacity-90 mt-0.5 leading-relaxed">
+                    Vos dépenses précédentes ont dépassé le rythme journalier prévu. En mode '{budget?.rollover_mode}',
+                    ce déficit est d'abord absorbé avant de débloquer de nouveaux fonds.
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <p className="text-xs text-slate-400 mb-6 max-w-lg">
+                Montant libre à dépenser aujourd'hui sans entamer votre épargne cible ni vos réserves de factures.
+              </p>
+            )}
           </div>
 
           {/* DÉCOMPOSITION DU SMART ROLLOVER & BURN RATE */}

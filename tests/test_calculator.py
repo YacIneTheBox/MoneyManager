@@ -75,6 +75,30 @@ def test_smart_rollover_and_round_up_savings(db_session):
         assert res.rollover_mode == mode
         assert round(res.round_up_savings_total, 2) == 1.35
         assert res.daily_liquid_limit > 0.0
+        assert res.daily_deficit == 0.0
+
+    # Scénario de dépassement budgétaire (dépenses supérieures à l'enveloppe du jour)
+    overrun_res = BudgetEngine.calculate_daily_limit(
+        BudgetCalculationRequest(
+            monthly_income=200.0,
+            fixed_bills=17.73,
+            savings_target_percent=20.0,
+            payday_day=3,
+            days_in_month=30,
+            current_day=8,
+            already_spent_liquid=58.14,
+            upcoming_event_reserves=60.0,
+            rollover_mode="carry_over",
+            round_up_savings_enabled=True,
+        ),
+        ref_date=date(2026, 11, 8),
+        round_up_savings=0.86,
+    )
+    # Vérification que la dotation affichée ne descend jamais sous 0.00 €
+    assert overrun_res.daily_liquid_limit == 0.0
+    # Vérification que le déficit est mesuré et stocké positivement
+    assert overrun_res.daily_deficit > 0.0
+    assert overrun_res.raw_daily_limit < 0.0
 
 
 def test_median_daily_burn_rate_with_bulk_groceries(db_session):

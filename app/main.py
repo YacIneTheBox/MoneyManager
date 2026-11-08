@@ -728,13 +728,13 @@ async def sync_calendar_budget(
         ref_date = _get_safe_ref_date(base_payload.current_day)
 
         settings_row = _get_or_create_settings(db)
-        settings_row.monthly_income = base_payload.monthly_income
-        settings_row.savings_target_percent = base_payload.savings_target_percent
-        settings_row.fixed_bills = base_payload.fixed_bills
-        settings_row.payday_day = base_payload.payday_day
-        settings_row.rollover_mode = base_payload.rollover_mode
-        settings_row.round_up_savings_enabled = bool(base_payload.round_up_savings_enabled)
-        db.commit()
+        # La base de données (settings_row) fait foi pour les paramètres persistés
+        base_payload.monthly_income = settings_row.monthly_income
+        base_payload.savings_target_percent = settings_row.savings_target_percent
+        base_payload.fixed_bills = settings_row.fixed_bills
+        base_payload.payday_day = settings_row.payday_day
+        base_payload.rollover_mode = settings_row.rollover_mode
+        base_payload.round_up_savings_enabled = bool(settings_row.round_up_savings_enabled)
 
         cycle_start, cycle_end = BudgetEngine.get_payday_cycle_bounds(
             ref_date, base_payload.payday_day
