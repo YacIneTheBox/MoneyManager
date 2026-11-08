@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useBudget } from '../../context/BudgetContext';
+import { api } from '../../services/api';
 import { RolloverMode } from '../../types';
 import {
   Settings as SettingsIcon,
@@ -9,10 +10,13 @@ import {
   Repeat,
   DollarSign,
   ShieldCheck,
+  Lock,
+  KeyRound,
+  Unlock,
 } from 'lucide-react';
 
 export const SettingsTab: React.FC = () => {
-  const { settings, updateSettings, syncing } = useBudget();
+  const { settings, updateSettings, syncing, vaultHasPassword, refreshVaultStatus, lockVault, showNotification } = useBudget();
 
   const [bankBalance, setBankBalance] = useState('1500');
   const [income, setIncome] = useState('2000');
@@ -23,6 +27,68 @@ export const SettingsTab: React.FC = () => {
   const [roundUpEnabled, setRoundUpEnabled] = useState(true);
   const [llmModel, setLlmModel] = useState('qwen2.5:7b-instruct');
   const [visionModel, setVisionModel] = useState('gemma4:e2b');
+
+  // États pour le coffre-fort Aura Vault
+  const [newVaultPassword, setNewVaultPassword] = useState('');
+  const [currentVaultPassword, setCurrentVaultPassword] = useState('');
+  const [vaultBusy, setVaultBusy] = useState(false);
+
+  const handleSetupVault = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newVaultPassword.trim().length < 4) {
+      showNotification('Le mot de passe maître ou PIN doit contenir au moins 4 caractères.', 'error');
+      return;
+    }
+    try {
+      setVaultBusy(true);
+      await api.setupVaultPassword(newVaultPassword);
+      setNewVaultPassword('');
+      await refreshVaultStatus();
+      showNotification('Mot de passe maître Aura Vault activé avec succès !', 'success');
+    } catch (err) {
+      showNotification(err instanceof Error ? err.message : 'Erreur lors de la configuration du coffre', 'error');
+    } finally {
+      setVaultBusy(false);
+    }
+  };
+
+  const handleChangeVaultPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentVaultPassword || newVaultPassword.trim().length < 4) {
+      showNotification('Veuillez renseigner le mot de passe actuel et un nouveau mot de passe (min. 4 caractères).', 'error');
+      return;
+    }
+    try {
+      setVaultBusy(true);
+      await api.changeVaultPassword(currentVaultPassword, newVaultPassword);
+      setCurrentVaultPassword('');
+      setNewVaultPassword('');
+      showNotification('Mot de passe maître mis à jour avec succès.', 'success');
+    } catch (err) {
+      showNotification(err instanceof Error ? err.message : 'Erreur de mise à jour du mot de passe', 'error');
+    } finally {
+      setVaultBusy(false);
+    }
+  };
+
+  const handleDisableVault = async () => {
+    if (!currentVaultPassword) {
+      showNotification('Veuillez saisir votre mot de passe maître actuel pour désactiver la protection.', 'error');
+      return;
+    }
+    try {
+      setVaultBusy(true);
+      await api.disableVaultPassword(currentVaultPassword);
+      setCurrentVaultPassword('');
+      setNewVaultPassword('');
+      await refreshVaultStatus();
+      showNotification('Protection par mot de passe maître désactivée.', 'info');
+    } catch (err) {
+      showNotification(err instanceof Error ? err.message : 'Mot de passe actuel incorrect', 'error');
+    } finally {
+      setVaultBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (settings) {
@@ -327,6 +393,122 @@ export const SettingsTab: React.FC = () => {
             </button>
           </div>
         </form>
+      </div>
+
+      {/* 5. COFFRE-FORT LOCAL & SÉCURITÉ (AURA VAULT) */}
+      <div className="bg-obsidian-900 rounded-2xl p-6 border border-obsidian-800 shadow-xl text-xs">
+        <div className="flex items-center justify-between border-b border-obsidian-800 pb-4 mb-6">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 flex items-center justify-center">
+              <ShieldCheck className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="font-bold text-base text-white flex items-center gap-2">
+                Coffre-fort Local Aura Vault
+                {vaultHasPassword ? (
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                    PROTECTION ACTIVE
+                  </span>
+                ) : (
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-obsidian-800 text-slate-400 border border-obsidian-700">
+                    OPTIONNEL • DÉSACTIVÉ
+                  </span>
+                )}
+              </h3>
+              <p className="text-xs text-slate-400">
+                Protégez l'accès local à votre budget par un mot de passe maître ou code PIN (PBKDF2-HMAC-SHA256 • 600 000 itérations).
+              </p>
+            </div>
+          </div>
+
+          {vaultHasPassword && (
+            <button
+              type="button"
+              onClick={() => lockVault()}
+              className="px-3.5 py-2 rounded-xl bg-obsidian-850 hover:bg-obsidian-800 border border-obsidian-750 text-amber-300 font-bold flex items-center gap-1.5 transition"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>Verrouiller maintenant</span>
+            </button>
+          )}
+        </div>
+
+        {!vaultHasPassword ? (
+          <form onSubmit={handleSetupVault} className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
+            <div className="sm:col-span-2">
+              <label className="text-slate-300 block mb-1.5 font-semibold">
+                Définir un mot de passe maître ou code PIN (min. 4 caractères)
+              </label>
+              <div className="relative">
+                <KeyRound className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="password"
+                  value={newVaultPassword}
+                  onChange={(e) => setNewVaultPassword(e.target.value)}
+                  placeholder="Nouveau mot de passe maître..."
+                  className="w-full bg-obsidian-950 border border-obsidian-750 rounded-xl pl-10 pr-4 py-2.5 text-white font-mono outline-none focus:border-gold-400"
+                />
+              </div>
+            </div>
+            <button
+              type="submit"
+              disabled={vaultBusy || newVaultPassword.trim().length < 4}
+              className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-obsidian-950 font-bold flex items-center justify-center gap-2 transition disabled:opacity-50"
+            >
+              <ShieldCheck className="w-4 h-4" />
+              <span>Activer le Coffre-fort</span>
+            </button>
+          </form>
+        ) : (
+          <form onSubmit={handleChangeVaultPassword} className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="text-slate-300 block mb-1.5 font-semibold">
+                  Mot de passe maître actuel
+                </label>
+                <input
+                  type="password"
+                  value={currentVaultPassword}
+                  onChange={(e) => setCurrentVaultPassword(e.target.value)}
+                  placeholder="••••••••••••"
+                  className="w-full bg-obsidian-950 border border-obsidian-750 rounded-xl px-3.5 py-2.5 text-white font-mono outline-none focus:border-gold-400"
+                />
+              </div>
+              <div>
+                <label className="text-slate-300 block mb-1.5 font-semibold">
+                  Nouveau mot de passe maître (pour modifier)
+                </label>
+                <input
+                  type="password"
+                  value={newVaultPassword}
+                  onChange={(e) => setNewVaultPassword(e.target.value)}
+                  placeholder="Nouveau mot de passe (min. 4 car.)..."
+                  className="w-full bg-obsidian-950 border border-obsidian-750 rounded-xl px-3.5 py-2.5 text-white font-mono outline-none focus:border-gold-400"
+                />
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+              <button
+                type="button"
+                onClick={handleDisableVault}
+                disabled={vaultBusy || !currentVaultPassword}
+                className="px-4 py-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 font-semibold flex items-center gap-2 transition disabled:opacity-40"
+              >
+                <Unlock className="w-4 h-4" />
+                <span>Désactiver le mot de passe</span>
+              </button>
+
+              <button
+                type="submit"
+                disabled={vaultBusy || !currentVaultPassword || newVaultPassword.trim().length < 4}
+                className="px-5 py-2.5 rounded-xl bg-gold-500 hover:bg-gold-400 text-obsidian-950 font-bold flex items-center gap-2 transition disabled:opacity-40"
+              >
+                <KeyRound className="w-4 h-4" />
+                <span>Modifier le mot de passe</span>
+              </button>
+            </div>
+          </form>
+        )}
       </div>
     </div>
   );

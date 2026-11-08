@@ -15,11 +15,56 @@ import {
   StressTestResponse,
   Transaction,
   TransactionClassifiedResponse,
+  VaultStatusResponse,
+  VaultUnlockResponse,
 } from '../types';
 
-const API_BASE = '';
+const VAULT_TOKEN_KEY = 'aura_vault_token';
 
-async function handleResponse<T>(res: Response): Promise<T> {
+function resolveApiBase(): string {
+  if (typeof window === 'undefined') return '';
+  const { protocol, hostname } = window.location;
+  if (protocol === 'tauri:' || hostname === 'tauri.localhost') {
+    return 'http://127.0.0.1:8000';
+  }
+  return '';
+}
+
+const API_BASE = resolveApiBase();
+
+export function getVaultToken(): string | null {
+  try {
+    return sessionStorage.getItem(VAULT_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setVaultToken(token: string | null): void {
+  try {
+    if (token) {
+      sessionStorage.setItem(VAULT_TOKEN_KEY, token);
+    } else {
+      sessionStorage.removeItem(VAULT_TOKEN_KEY);
+    }
+  } catch {
+    // Ignore storage error
+  }
+}
+
+async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers || {});
+  const token = getVaultToken();
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  return fetch(`${API_BASE}${path}`, {
+    ...init,
+    headers,
+  });
+}
+
+async function handleResponse<T>(res: Response, skipLockRedirect = false): Promise<T> {
   if (!res.ok) {
     let errorDetail = `Erreur HTTP ${res.status}`;
     try {
@@ -36,20 +81,78 @@ async function handleResponse<T>(res: Response): Promise<T> {
     } catch {
       // Ignorer
     }
+    if (res.status === 401 && !skipLockRedirect && typeof window !== 'undefined') {
+      setVaultToken(null);
+      window.dispatchEvent(new CustomEvent('aura-vault-locked'));
+    }
     throw new Error(errorDetail);
   }
   return res.json();
 }
 
 export const api = {
+  // Authentification & Coffre-fort Aura Vault
+  async getVaultStatus(): Promise<VaultStatusResponse> {
+    const res = await apiFetch('/auth/status');
+    return handleResponse<VaultStatusResponse>(res, true);
+  },
+
+  async setupVaultPassword(password: string): Promise<VaultUnlockResponse> {
+    const res = await apiFetch('/auth/setup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password }),
+    });
+    const data = await handleResponse<VaultUnlockResponse>(res, true);
+    setVaultToken(data.token);
+    return data;
+  },
+
+  async unlockVault(password: string): Promise<VaultUnlockResponse> {
+    const res = await apiFetch('/auth/unlock', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password }),
+    });
+    const data = await handleResponse<VaultUnlockResponse>(res, true);
+    setVaultToken(data.token);
+    return data;
+  },
+
+  async lockVault(): Promise<{ status: string }> {
+    const res = await apiFetch('/auth/lock', { method: 'POST' });
+    setVaultToken(null);
+    return handleResponse<{ status: string }>(res, true);
+  },
+
+  async changeVaultPassword(current_password: string, new_password: string): Promise<{ status: string }> {
+    const res = await apiFetch('/auth/change-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ current_password, new_password }),
+    });
+    return handleResponse<{ status: string }>(res, true);
+  },
+
+  async disableVaultPassword(current_password: string): Promise<{ status: string }> {
+    const res = await apiFetch('/auth/disable', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ current_password }),
+    });
+    const data = await handleResponse<{ status: string }>(res, true);
+    setVaultToken(null);
+    return data;
+  },
+
   // Paramètres
   async getSettings(): Promise<BudgetSettings> {
-    const res = await fetch(`${API_BASE}/settings`);
+    const res = await apiFetch('/settings');
     return handleResponse<BudgetSettings>(res);
   },
 
   async updateSettings(settings: BudgetSettings): Promise<BudgetSettings> {
-    const res = await fetch(`${API_BASE}/settings`, {
+    const res = await apiFetch('/settings', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(settings),
@@ -59,7 +162,7 @@ export const api = {
 
   // Calcul du budget & Synchro calendrier
   async calculateBudget(req: BudgetCalculationRequest): Promise<BudgetCalculationResponse> {
-    const res = await fetch(`${API_BASE}/budget/calculate`, {
+    const res = await apiFetch('/budget/calculate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(req),
@@ -68,7 +171,7 @@ export const api = {
   },
 
   async syncCalendarBudget(req: BudgetCalculationRequest): Promise<CalendarBudgetSyncResponse> {
-    const res = await fetch(`${API_BASE}/budget/sync-calendar`, {
+    const res = await apiFetch('/budget/sync-calendar', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(req),
@@ -82,12 +185,12 @@ export const api = {
     if (year) params.append('year', year.toString());
     if (month) params.append('month', month.toString());
     const query = params.toString() ? `?${params.toString()}` : '';
-    const res = await fetch(`${API_BASE}/transactions${query}`);
+    const res = await apiFetch(`/transactions${query}`);
     return handleResponse<Transaction[]>(res);
   },
 
   async classifyTransaction(raw_text: string, transaction_date?: string): Promise<TransactionClassifiedResponse> {
-    const res = await fetch(`${API_BASE}/transactions/classify`, {
+    const res = await apiFetch('/transactions/classify', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ raw_text, transaction_date }),
@@ -96,7 +199,7 @@ export const api = {
   },
 
   async updateTransaction(id: number, patch: Partial<Transaction>): Promise<Transaction> {
-    const res = await fetch(`${API_BASE}/transactions/${id}`, {
+    const res = await apiFetch(`/transactions/${id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(patch),
@@ -105,7 +208,7 @@ export const api = {
   },
 
   async deleteTransaction(id: number): Promise<{ status: string; id: number; new_bank_balance?: number }> {
-    const res = await fetch(`${API_BASE}/transactions/${id}`, {
+    const res = await apiFetch(`/transactions/${id}`, {
       method: 'DELETE',
     });
     return handleResponse<{ status: string; id: number; new_bank_balance?: number }>(res);
@@ -115,7 +218,7 @@ export const api = {
   async previewIngestFile(file: File): Promise<IngestionPreviewResponse> {
     const formData = new FormData();
     formData.append('file', file);
-    const res = await fetch(`${API_BASE}/transactions/ingest/preview`, {
+    const res = await apiFetch('/transactions/ingest/preview', {
       method: 'POST',
       body: formData,
     });
@@ -126,7 +229,7 @@ export const api = {
     source_type: 'csv' | 'pdf' | 'image',
     items: PreviewTransactionItem[]
   ): Promise<BulkIngestionResponse> {
-    const res = await fetch(`${API_BASE}/transactions/ingest/confirm`, {
+    const res = await apiFetch('/transactions/ingest/confirm', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ source_type, items }),
@@ -136,7 +239,7 @@ export const api = {
 
   // Simulations
   async checkPurchase(item_name: string, amount?: number, current_day?: number): Promise<PurchaseCheckResponse> {
-    const res = await fetch(`${API_BASE}/budget/purchase-check`, {
+    const res = await apiFetch('/budget/purchase-check', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ item_name, amount, current_day }),
@@ -152,7 +255,7 @@ export const api = {
     horizon_days?: number;
     current_day?: number;
   }): Promise<StressTestResponse> {
-    const res = await fetch(`${API_BASE}/budget/stress-test`, {
+    const res = await apiFetch('/budget/stress-test', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -169,7 +272,7 @@ export const api = {
     payday_day: number;
     current_day?: number;
   }): Promise<BalancePredictionResponse> {
-    const res = await fetch(`${API_BASE}/budget/predict-balance`, {
+    const res = await apiFetch('/budget/predict-balance', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -183,12 +286,12 @@ export const api = {
     if (year) params.append('year', year.toString());
     if (month) params.append('month', month.toString());
     const query = params.toString() ? `?${params.toString()}` : '';
-    const res = await fetch(`${API_BASE}/calendar/events${query}`);
+    const res = await apiFetch(`/calendar/events${query}`);
     return handleResponse<CalendarEvent[]>(res);
   },
 
   async createCalendarEvent(title: string, date: string, estimated_cost?: number): Promise<CalendarEvent> {
-    const res = await fetch(`${API_BASE}/calendar/events`, {
+    const res = await apiFetch('/calendar/events', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ title, date, estimated_cost }),
@@ -197,7 +300,7 @@ export const api = {
   },
 
   async updateCalendarEvent(id: number, patch: Partial<CalendarEvent>): Promise<CalendarEvent> {
-    const res = await fetch(`${API_BASE}/calendar/events/${id}`, {
+    const res = await apiFetch(`/calendar/events/${id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(patch),
@@ -206,14 +309,14 @@ export const api = {
   },
 
   async deleteCalendarEvent(id: number): Promise<{ status: string; id: number }> {
-    const res = await fetch(`${API_BASE}/calendar/events/${id}`, {
+    const res = await apiFetch(`/calendar/events/${id}`, {
       method: 'DELETE',
     });
     return handleResponse<{ status: string; id: number }>(res);
   },
 
   async updateEventCost(title: string, estimated_cost: number): Promise<{ title: string; estimated_cost: number }> {
-    const res = await fetch(`${API_BASE}/events/cost`, {
+    const res = await apiFetch('/events/cost', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ title, estimated_cost }),
@@ -223,12 +326,12 @@ export const api = {
 
   // Charges Fixes
   async getFixedBills(): Promise<FixedBill[]> {
-    const res = await fetch(`${API_BASE}/fixed-bills`);
+    const res = await apiFetch('/fixed-bills');
     return handleResponse<FixedBill[]>(res);
   },
 
   async createFixedBill(bill: { name: string; amount: number; category: string; is_active?: boolean }): Promise<FixedBill> {
-    const res = await fetch(`${API_BASE}/fixed-bills`, {
+    const res = await apiFetch('/fixed-bills', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(bill),
@@ -237,7 +340,7 @@ export const api = {
   },
 
   async updateFixedBill(id: number, patch: Partial<FixedBill>): Promise<FixedBill> {
-    const res = await fetch(`${API_BASE}/fixed-bills/${id}`, {
+    const res = await apiFetch(`/fixed-bills/${id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(patch),
@@ -246,7 +349,7 @@ export const api = {
   },
 
   async deleteFixedBill(id: number): Promise<{ status: string; id: number; fixed_bills_total?: number }> {
-    const res = await fetch(`${API_BASE}/fixed-bills/${id}`, {
+    const res = await apiFetch(`/fixed-bills/${id}`, {
       method: 'DELETE',
     });
     return handleResponse<{ status: string; id: number; fixed_bills_total?: number }>(res);
@@ -254,12 +357,12 @@ export const api = {
 
   // Tirelires / Objectifs d'Épargne
   async getSavingsGoals(): Promise<SavingsGoal[]> {
-    const res = await fetch(`${API_BASE}/savings-goals`);
+    const res = await apiFetch('/savings-goals');
     return handleResponse<SavingsGoal[]>(res);
   },
 
   async createSavingsGoal(goal: { name: string; target_amount: number; current_saved?: number }): Promise<SavingsGoal> {
-    const res = await fetch(`${API_BASE}/savings-goals`, {
+    const res = await apiFetch('/savings-goals', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(goal),
@@ -268,7 +371,7 @@ export const api = {
   },
 
   async updateSavingsGoal(id: number, patch: Partial<SavingsGoal>): Promise<SavingsGoal> {
-    const res = await fetch(`${API_BASE}/savings-goals/${id}`, {
+    const res = await apiFetch(`/savings-goals/${id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(patch),
@@ -277,7 +380,7 @@ export const api = {
   },
 
   async deleteSavingsGoal(id: number): Promise<{ status: string; id: number }> {
-    const res = await fetch(`${API_BASE}/savings-goals/${id}`, {
+    const res = await apiFetch(`/savings-goals/${id}`, {
       method: 'DELETE',
     });
     return handleResponse<{ status: string; id: number }>(res);
@@ -285,7 +388,7 @@ export const api = {
 
   // Règles Marchands
   async getMerchantRules(): Promise<MerchantRule[]> {
-    const res = await fetch(`${API_BASE}/merchant-rules`);
+    const res = await apiFetch('/merchant-rules');
     return handleResponse<MerchantRule[]>(res);
   },
 
@@ -295,7 +398,7 @@ export const api = {
     category: string;
     is_recurring: boolean;
   }): Promise<MerchantRule> {
-    const res = await fetch(`${API_BASE}/merchant-rules`, {
+    const res = await apiFetch('/merchant-rules', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(rule),
@@ -304,7 +407,7 @@ export const api = {
   },
 
   async deleteMerchantRule(id: number): Promise<{ status: string; id: number }> {
-    const res = await fetch(`${API_BASE}/merchant-rules/${id}`, {
+    const res = await apiFetch(`/merchant-rules/${id}`, {
       method: 'DELETE',
     });
     return handleResponse<{ status: string; id: number }>(res);

@@ -25,10 +25,15 @@ interface BudgetContextType {
   merchantRules: MerchantRule[];
   loading: boolean;
   syncing: boolean;
+  vaultHasPassword: boolean;
+  vaultLocked: boolean;
   notification: NotificationState | null;
   refreshAll: () => Promise<void>;
   syncBudget: (activeSettings?: BudgetSettings) => Promise<void>;
   updateSettings: (newSettings: BudgetSettings) => Promise<void>;
+  unlockVault: (password: string) => Promise<void>;
+  lockVault: () => Promise<void>;
+  refreshVaultStatus: () => Promise<void>;
   showNotification: (message: string, type?: 'success' | 'error' | 'info') => void;
   clearNotification: () => void;
 }
@@ -45,6 +50,8 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [merchantRules, setMerchantRules] = useState<MerchantRule[]>([]);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
+  const [vaultHasPassword, setVaultHasPassword] = useState(false);
+  const [vaultLocked, setVaultLocked] = useState(false);
   const [notification, setNotification] = useState<NotificationState | null>(null);
 
   const showNotification = useCallback((message: string, type: 'success' | 'error' | 'info' = 'info') => {
@@ -55,9 +62,29 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setNotification(null);
   }, []);
 
+  const refreshVaultStatus = useCallback(async () => {
+    try {
+      const status = await api.getVaultStatus();
+      setVaultHasPassword(status.has_password);
+      setVaultLocked(status.is_locked);
+    } catch {
+      // Ignore
+    }
+  }, []);
+
   const refreshAll = useCallback(async () => {
     try {
       setSyncing(true);
+      const status = await api.getVaultStatus();
+      setVaultHasPassword(status.has_password);
+      setVaultLocked(status.is_locked);
+
+      if (status.is_locked) {
+        setLoading(false);
+        setSyncing(false);
+        return;
+      }
+
       const [fetchedSettings, fetchedTxs, fetchedGoals, fetchedBills, fetchedRules] = await Promise.all([
         api.getSettings(),
         api.getTransactions(),
@@ -99,6 +126,22 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setLoading(false);
       setSyncing(false);
     }
+  }, [showNotification]);
+
+  const unlockVault = useCallback(
+    async (password: string) => {
+      await api.unlockVault(password);
+      setVaultLocked(false);
+      await refreshAll();
+      showNotification('Coffre-fort déverrouillé', 'success');
+    },
+    [refreshAll, showNotification]
+  );
+
+  const lockVault = useCallback(async () => {
+    await api.lockVault();
+    setVaultLocked(true);
+    showNotification('Coffre-fort verrouillé', 'info');
   }, [showNotification]);
 
   const syncBudget = useCallback(
@@ -160,6 +203,14 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     refreshAll();
   }, [refreshAll]);
 
+  useEffect(() => {
+    const onVaultLocked = () => {
+      setVaultLocked(true);
+    };
+    window.addEventListener('aura-vault-locked', onVaultLocked);
+    return () => window.removeEventListener('aura-vault-locked', onVaultLocked);
+  }, []);
+
   return (
     <BudgetContext.Provider
       value={{
@@ -172,10 +223,15 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         merchantRules,
         loading,
         syncing,
+        vaultHasPassword,
+        vaultLocked,
         notification,
         refreshAll,
         syncBudget,
         updateSettings: handleUpdateSettings,
+        unlockVault,
+        lockVault,
+        refreshVaultStatus,
         showNotification,
         clearNotification,
       }}

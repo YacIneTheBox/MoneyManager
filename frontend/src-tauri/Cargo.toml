@@ -1,0 +1,15 @@
+[package]
+name = "aura-money-desktop"
+version = "0.7.0"
+description = "Aura Money — Application Bureau Native (Tauri v2 + FastAPI Sidecar)"
+authors = ["Aura Money Team"]
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-shell = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

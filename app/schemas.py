@@ -452,3 +452,31 @@ class CalendarBudgetSyncResponse(BaseModel):
     events_found: List[UpcomingEvent]
     total_event_reserves: float
     recalculated_budget: BudgetCalculationResponse
+
+
+class VaultStatusResponse(BaseModel):
+    has_password: bool = False
+    is_locked: bool = False
+
+
+class VaultSetupRequest(BaseModel):
+    password: str = Field(..., min_length=4, max_length=128)
+
+
+class VaultUnlockRequest(BaseModel):
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+class VaultUnlockResponse(BaseModel):
+    token: str
+    expires_in_seconds: int
+
+
+class VaultChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=128)
+    new_password: str = Field(..., min_length=4, max_length=128)
+
+
+class VaultDisableRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=128)
+

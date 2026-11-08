@@ -1,0 +1,115 @@
+from sqlalchemy import create_engine, inspect, text
+from app.database import run_database_migrations
+
+
+def test_security_headers_and_cors_restriction(client):
+    """Vérifie la présence des en-têtes de sécurité HTTP et le rejet des origines CORS tierces."""
+    res = client.get(
+        "/health",
+        headers={"Origin": "https://malicious-site.example.com"},
+    )
+    assert res.status_code == 200
+    assert res.headers.get("X-Content-Type-Options") == "nosniff"
+    assert res.headers.get("X-Frame-Options") == "DENY"
+    assert "Content-Security-Policy" in res.headers
+    # Une origine non autorisée ne doit jamais recevoir Access-Control-Allow-Origin
+    assert "access-control-allow-origin" not in {k.lower() for k in res.headers.keys()}
+
+    # Une origine locale autorisée reçoit bien l'en-tête CORS
+    res_allowed = client.get(
+        "/health",
+        headers={"Origin": "http://localhost:8000"},
+    )
+    assert res_allowed.headers.get("access-control-allow-origin") == "http://localhost:8000"
+
+
+def test_aura_vault_lifecycle(client):
+    """
+    Teste le cycle complet du coffre-fort Aura Vault :
+    1. Par défaut non configuré et déverrouillé
+    2. Configuration d'un mot de passe maître (/auth/setup)
+    3. Verrouillage (/auth/lock) -> les routes financières renvoient 401
+    4. Tentative de déverrouillage avec mauvais mot de passe -> 401
+    5. Déverrouillage avec bon mot de passe -> jeton valide -> accès 200 aux routes
+    6. Changement de mot de passe et désactivation
+    """
+    # 1. État initial : pas de mot de passe
+    st = client.get("/auth/status")
+    assert st.status_code == 200
+    assert st.json() == {"has_password": False, "is_locked": False}
+
+    # 2. Configuration du mot de passe maître
+    setup_res = client.post("/auth/setup", json={"password": "MonSecretBancaire2026!"})
+    assert setup_res.status_code == 200
+    token = setup_res.json()["token"]
+    assert len(token) >= 32
+
+    # Tant qu'on fournit le token, le coffre est déverrouillé
+    st_auth = client.get("/auth/status", headers={"Authorization": f"Bearer {token}"})
+    assert st_auth.json() == {"has_password": True, "is_locked": False}
+
+    # Sans token, les endpoints protégés renvoient 401
+    unauth_settings = client.get("/settings")
+    assert unauth_settings.status_code == 401
+
+    # Avec le token, l'accès fonctionne
+    auth_settings = client.get("/settings", headers={"Authorization": f"Bearer {token}"})
+    assert auth_settings.status_code == 200
+
+    # 3. Verrouillage explicite du coffre
+    lock_res = client.post("/auth/lock", headers={"Authorization": f"Bearer {token}"})
+    assert lock_res.status_code == 200
+
+    # Le token révoqué ne donne plus accès
+    after_lock = client.get("/settings", headers={"Authorization": f"Bearer {token}"})
+    assert after_lock.status_code == 401
+
+    # 4. Mauvais mot de passe -> 401
+    bad_unlock = client.post("/auth/unlock", json={"password": "MauvaisPassword"})
+    assert bad_unlock.status_code == 401
+
+    # 5. Bon mot de passe -> nouveau token
+    good_unlock = client.post("/auth/unlock", json={"password": "MonSecretBancaire2026!"})
+    assert good_unlock.status_code == 200
+    new_token = good_unlock.json()["token"]
+
+    # 6. Changement de mot de passe
+    chg_res = client.post(
+        "/auth/change-password",
+        json={
+            "current_password": "MonSecretBancaire2026!",
+            "new_password": "NouveauSecret9999!",
+        },
+        headers={"Authorization": f"Bearer {new_token}"},
+    )
+    assert chg_res.status_code == 200
+
+    # 7. Désactivation du mot de passe maître
+    dis_res = client.post(
+        "/auth/disable",
+        json={"current_password": "NouveauSecret9999!"},
+        headers={"Authorization": f"Bearer {new_token}"},
+    )
+    assert dis_res.status_code == 200
+
+    # L'application est de nouveau accessible sans token
+    final_settings = client.get("/settings")
+    assert final_settings.status_code == 200
+
+
+def test_alembic_migrations_fresh_and_idempotent(tmp_path):
+    """Vérifie que les migrations Alembic s'appliquent proprement et de façon idempotente."""
+    db_file = tmp_path / "test_alembic.db"
+    temp_engine = create_engine(f"sqlite:///{db_file}")
+
+    run_database_migrations(temp_engine)
+    # Deuxième exécution idempotente
+    run_database_migrations(temp_engine)
+
+    with temp_engine.connect() as conn:
+        version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
+        assert version == "0002"
+        cols = [c["name"] for c in inspect(conn).get_columns("budget_settings")]
+        assert "vault_password_hash" in cols
+        assert "vault_salt" in cols
+        assert "vault_pin_enabled" in cols

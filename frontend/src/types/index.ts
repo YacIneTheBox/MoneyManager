@@ -239,3 +239,14 @@ export interface CalendarBudgetSyncResponse {
   total_event_reserves: number;
   recalculated_budget: BudgetCalculationResponse;
 }
+
+export interface VaultStatusResponse {
+  has_password: boolean;
+  is_locked: boolean;
+}
+
+export interface VaultUnlockResponse {
+  token: string;
+  expires_in_seconds: number;
+}
+

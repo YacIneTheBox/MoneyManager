@@ -75,3 +75,7 @@ class BudgetSettings(Base):
     round_up_savings_enabled = Column(Boolean, default=True, nullable=False)
     preferred_llm_model = Column(String, default="qwen2.5:7b-instruct", nullable=False)
     preferred_vision_model = Column(String, default="gemma4:e2b", nullable=False)
+    vault_password_hash = Column(String, nullable=True, default=None)
+    vault_salt = Column(String, nullable=True, default=None)
+    vault_pin_enabled = Column(Boolean, default=False, nullable=False)
+

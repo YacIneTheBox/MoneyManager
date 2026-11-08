@@ -5,14 +5,14 @@ import math
 from typing import List, Optional
 import uuid
 
-from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
-from sqlalchemy import extract, func, text
+from sqlalchemy import extract, func
 from sqlalchemy.orm import Session
 
 from app import models
-from app.database import BASE_DIR, engine, get_db
+from app.database import BASE_DIR, get_db, run_database_migrations
 from app.schemas import (
     BalancePredictionRequest,
     BalancePredictionResponse,
@@ -43,6 +43,18 @@ from app.schemas import (
     TransactionClassifyRequest,
     TransactionRead,
     TransactionUpdate,
+    VaultChangePasswordRequest,
+    VaultDisableRequest,
+    VaultSetupRequest,
+    VaultStatusResponse,
+    VaultUnlockRequest,
+    VaultUnlockResponse,
+)
+from app.services.auth_service import (
+    SESSION_TTL_SECONDS,
+    hash_vault_password,
+    vault_sessions,
+    verify_vault_password,
 )
 from app.services.calculator import BudgetEngine
 from app.services.calendar_service import CalendarService
@@ -59,68 +71,93 @@ from app.services.llm_client import (
     extract_date_from_text,
 )
 
-models.Base.metadata.create_all(bind=engine)
+# Exécution automatique des migrations professionnelles Alembic au démarrage
+run_database_migrations()
+
+PUBLIC_VAULT_PATHS = {
+    "/",
+    "/health",
+    "/auth/status",
+    "/auth/unlock",
+    "/auth/setup",
+    "/docs",
+    "/openapi.json",
+    "/redoc",
+}
 
 
-def _ensure_schema_migrations() -> None:
+def _extract_vault_token(request: Request) -> Optional[str]:
+    auth_header = request.headers.get("Authorization") or ""
+    if auth_header.lower().startswith("bearer "):
+        return auth_header[7:].strip()
+    custom_header = request.headers.get("X-Vault-Token")
+    if custom_header:
+        return custom_header.strip()
+    return None
+
+
+def verify_vault_access(request: Request, db: Session = Depends(get_db)) -> None:
     """
-    Ajoute sans perte de données les nouvelles colonnes SQLite si budget.db existait déjà.
+    Vérifie l'accès au coffre-fort local Aura Vault.
+    Si aucun mot de passe maître n'est configuré, l'application fonctionne sans verrou.
+    Dès qu'un mot de passe maître est actif, un jeton de session valide est exigé.
     """
-    with engine.begin() as conn:
-        cols = [
-            row[1]
-            for row in conn.execute(text("PRAGMA table_info(budget_settings)")).fetchall()
-        ]
-        if cols:
-            if "current_bank_balance" not in cols:
-                conn.execute(
-                    text(
-                        "ALTER TABLE budget_settings ADD COLUMN current_bank_balance FLOAT DEFAULT 1500.0 NOT NULL"
-                    )
-                )
-            if "payday_day" not in cols:
-                conn.execute(
-                    text(
-                        "ALTER TABLE budget_settings ADD COLUMN payday_day INTEGER DEFAULT 1 NOT NULL"
-                    )
-                )
-            if "rollover_mode" not in cols:
-                conn.execute(
-                    text(
-                        "ALTER TABLE budget_settings ADD COLUMN rollover_mode VARCHAR DEFAULT 'smooth' NOT NULL"
-                    )
-                )
-            if "round_up_savings_enabled" not in cols:
-                conn.execute(
-                    text(
-                        "ALTER TABLE budget_settings ADD COLUMN round_up_savings_enabled BOOLEAN DEFAULT 1 NOT NULL"
-                    )
-                )
-            if "preferred_llm_model" not in cols:
-                conn.execute(
-                    text(
-                        "ALTER TABLE budget_settings ADD COLUMN preferred_llm_model VARCHAR DEFAULT 'qwen2.5:7b-instruct' NOT NULL"
-                    )
-                )
-            if "preferred_vision_model" not in cols:
-                conn.execute(
-                    text(
-                        "ALTER TABLE budget_settings ADD COLUMN preferred_vision_model VARCHAR DEFAULT 'gemma4:e2b' NOT NULL"
-                    )
-                )
+    path = request.url.path
+    if path in PUBLIC_VAULT_PATHS or path.startswith("/assets/"):
+        return
+
+    row = _get_or_create_settings(db)
+    if not row.vault_password_hash:
+        return
+
+    token = _extract_vault_token(request)
+    if not vault_sessions.validate_token(token):
+        raise HTTPException(
+            status_code=401,
+            detail="Coffre-fort verrouillé. Veuillez saisir votre mot de passe maître.",
+        )
 
 
-_ensure_schema_migrations()
+ALLOWED_ORIGINS = [
+    "http://localhost:8000",
+    "http://127.0.0.1:8000",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "tauri://localhost",
+    "https://tauri.localhost",
+]
 
-app = FastAPI(title="Local Dynamic Budgeting Engine", version="0.6.0")
+app = FastAPI(
+    title="Local Dynamic Budgeting Engine",
+    version="0.7.0",
+    dependencies=[Depends(verify_vault_access)],
+)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Vault-Token"],
 )
+
+
+@app.middleware("http")
+async def security_headers_middleware(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self' 'unsafe-inline' 'unsafe-eval' tauri: https://tauri.localhost data: blob:; "
+        "connect-src 'self' http://localhost:8000 http://127.0.0.1:8000 http://localhost:5173 "
+        "http://127.0.0.1:5173 http://localhost:11434 tauri: https://tauri.localhost; "
+        "img-src 'self' data: blob:; "
+        "font-src 'self' https://fonts.gstatic.com data:; "
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com;"
+    )
+    return response
+
 
 llm_service = LLMService()
 calendar_service = CalendarService()
@@ -206,6 +243,95 @@ def serve_dist_assets(file_path: str):
 @app.get("/health")
 def health_check():
     return {"status": "ok"}
+
+
+# ============================================================================
+# COFFRE-FORT LOCAL & AUTHENTIFICATION (AURA VAULT)
+# ============================================================================
+
+@app.get("/auth/status", response_model=VaultStatusResponse)
+def get_vault_status(request: Request, db: Session = Depends(get_db)):
+    row = _get_or_create_settings(db)
+    has_pwd = bool(row.vault_password_hash)
+    if not has_pwd:
+        return VaultStatusResponse(has_password=False, is_locked=False)
+    token = _extract_vault_token(request)
+    is_unlocked = vault_sessions.validate_token(token)
+    return VaultStatusResponse(has_password=True, is_locked=not is_unlocked)
+
+
+@app.post("/auth/setup", response_model=VaultUnlockResponse)
+def setup_vault_password(payload: VaultSetupRequest, db: Session = Depends(get_db)):
+    row = _get_or_create_settings(db)
+    if row.vault_password_hash:
+        raise HTTPException(
+            status_code=400,
+            detail="Un mot de passe maître est déjà configuré. Utilisez /auth/change-password.",
+        )
+    pwd_hash, salt_hex = hash_vault_password(payload.password)
+    row.vault_password_hash = pwd_hash
+    row.vault_salt = salt_hex
+    row.vault_pin_enabled = True
+    db.commit()
+    token = vault_sessions.create_session()
+    return VaultUnlockResponse(token=token, expires_in_seconds=SESSION_TTL_SECONDS)
+
+
+@app.post("/auth/unlock", response_model=VaultUnlockResponse)
+def unlock_vault(payload: VaultUnlockRequest, db: Session = Depends(get_db)):
+    row = _get_or_create_settings(db)
+    if not row.vault_password_hash or not row.vault_salt:
+        token = vault_sessions.create_session()
+        return VaultUnlockResponse(token=token, expires_in_seconds=SESSION_TTL_SECONDS)
+
+    if not verify_vault_password(payload.password, row.vault_password_hash, row.vault_salt):
+        raise HTTPException(
+            status_code=401,
+            detail="Mot de passe maître ou code PIN incorrect.",
+        )
+
+    token = vault_sessions.create_session()
+    return VaultUnlockResponse(token=token, expires_in_seconds=SESSION_TTL_SECONDS)
+
+
+@app.post("/auth/lock")
+def lock_vault(request: Request):
+    token = _extract_vault_token(request)
+    if token:
+        vault_sessions.revoke_token(token)
+    else:
+        vault_sessions.revoke_all()
+    return {"status": "locked"}
+
+
+@app.post("/auth/change-password")
+def change_vault_password(payload: VaultChangePasswordRequest, db: Session = Depends(get_db)):
+    row = _get_or_create_settings(db)
+    if not row.vault_password_hash or not row.vault_salt:
+        raise HTTPException(status_code=400, detail="Aucun mot de passe maître n'est configuré.")
+    if not verify_vault_password(payload.current_password, row.vault_password_hash, row.vault_salt):
+        raise HTTPException(status_code=401, detail="Ancien mot de passe incorrect.")
+    new_hash, new_salt = hash_vault_password(payload.new_password)
+    row.vault_password_hash = new_hash
+    row.vault_salt = new_salt
+    db.commit()
+    return {"status": "password_updated"}
+
+
+@app.post("/auth/disable")
+def disable_vault_password(payload: VaultDisableRequest, db: Session = Depends(get_db)):
+    row = _get_or_create_settings(db)
+    if not row.vault_password_hash or not row.vault_salt:
+        return {"status": "already_disabled"}
+    if not verify_vault_password(payload.current_password, row.vault_password_hash, row.vault_salt):
+        raise HTTPException(status_code=401, detail="Mot de passe actuel incorrect.")
+    row.vault_password_hash = None
+    row.vault_salt = None
+    row.vault_pin_enabled = False
+    db.commit()
+    vault_sessions.revoke_all()
+    return {"status": "disabled"}
+
 
 
 # ============================================================================

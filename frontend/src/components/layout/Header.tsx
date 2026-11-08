@@ -1,9 +1,9 @@
 import React from 'react';
 import { useBudget } from '../../context/BudgetContext';
-import { RefreshCw, Zap } from 'lucide-react';
+import { Lock, RefreshCw, ShieldCheck, Zap } from 'lucide-react';
 
 export const Header: React.FC = () => {
-  const { budget, syncing, syncBudget } = useBudget();
+  const { budget, syncing, syncBudget, vaultHasPassword, lockVault } = useBudget();
 
   const cycleText = budget?.cycle_start && budget?.cycle_end
     ? `${budget.cycle_start} &rarr; ${budget.cycle_end}`
@@ -33,8 +33,19 @@ export const Header: React.FC = () => {
           </div>
         </div>
 
-        {/* Sync Controls */}
+        {/* Sync & Vault Controls */}
         <div className="flex items-center gap-2 sm:gap-3">
+          {vaultHasPassword && (
+            <button
+              onClick={() => lockVault()}
+              title="Verrouiller immédiatement la session et masquer vos finances"
+              className="text-[11px] px-2.5 py-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 flex items-center gap-1.5 transition cursor-pointer"
+            >
+              <Lock className="w-3.5 h-3.5 text-amber-400" />
+              <span className="font-semibold">Verrouiller l'écran</span>
+            </button>
+          )}
+
           <div className="text-[11px] px-2.5 py-1 rounded-full bg-obsidian-850 text-slate-400 border border-obsidian-750 flex items-center gap-1.5">
             <span
               className={`w-1.5 h-1.5 rounded-full ${

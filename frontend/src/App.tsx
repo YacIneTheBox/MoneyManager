@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { BudgetProvider } from './context/BudgetContext';
+import { BudgetProvider, useBudget } from './context/BudgetContext';
 import { Header } from './components/layout/Header';
 import { NavigationTabs, TabId } from './components/layout/NavigationTabs';
 import { DashboardTab } from './components/dashboard/DashboardTab';
@@ -9,9 +9,20 @@ import { CalendarTab } from './components/calendar/CalendarTab';
 import { SavingsTab } from './components/savings/SavingsTab';
 import { SettingsTab } from './components/settings/SettingsTab';
 import { Toast } from './components/common/Toast';
+import { VaultLockModal } from './components/auth/VaultLockModal';
 
 export const AppContent: React.FC = () => {
+  const { vaultLocked } = useBudget();
   const [activeTab, setActiveTab] = useState<TabId>('dashboard');
+
+  if (vaultLocked) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-obsidian-950 text-slate-100 font-sans">
+        <VaultLockModal />
+        <Toast />
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen flex flex-col bg-obsidian-950 text-slate-100 antialiased selection:bg-gold-500 selection:text-obsidian-950 font-sans">
