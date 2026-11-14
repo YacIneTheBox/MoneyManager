@@ -113,3 +113,57 @@ def test_alembic_migrations_fresh_and_idempotent(tmp_path):
         assert "vault_password_hash" in cols
         assert "vault_salt" in cols
         assert "vault_pin_enabled" in cols
+
+
+def test_csp_forbids_inline_scripts_and_eval(client):
+    csp = client.get("/health").headers["Content-Security-Policy"]
+    script_src = next(d for d in csp.split(";") if d.strip().startswith("script-src"))
+    assert "'unsafe-inline'" not in script_src
+    assert "'unsafe-eval'" not in csp
+    assert "frame-ancestors 'none'" in csp
+
+
+def test_assets_route_blocks_path_traversal(client):
+    for path in ("/assets/../../../app/main.py", "/assets/%2e%2e/%2e%2e/%2e%2e/budget.db"):
+        assert client.get(path).status_code == 404
+
+
+def test_plaintext_database_is_encrypted_without_data_loss(tmp_path):
+    import os
+    import sqlite3
+
+    import pytest
+    from app import db_crypto
+
+    if not db_crypto.is_available():
+        pytest.skip("sqlcipher3 non installé")
+
+    db_path = tmp_path / "budget.db"
+    plain = sqlite3.connect(db_path)
+    plain.execute("CREATE TABLE transactions (id INTEGER PRIMARY KEY, label TEXT)")
+    plain.executemany("INSERT INTO transactions (label) VALUES (?)", [("CB CARREFOUR",), ("LOYER",)])
+    plain.commit()
+    plain.close()
+    assert db_crypto.is_plaintext_database(db_path)
+
+    key_path = tmp_path / "cfg" / "db.key"
+    os.environ.pop(db_crypto.KEY_ENV_VAR, None)
+    key = db_crypto.load_or_create_key(key_path)
+    assert oct(key_path.stat().st_mode & 0o777) == "0o600"
+    assert db_crypto.load_or_create_key(key_path) == key  # clé stable entre lancements
+
+    db_crypto.encrypt_plaintext_database(db_path, key)
+    assert not db_crypto.is_plaintext_database(db_path)
+    assert b"CARREFOUR" not in db_path.read_bytes()
+
+    conn = db_crypto.connect(db_path, key)
+    assert conn.execute("SELECT label FROM transactions ORDER BY id").fetchall() == [
+        ("CB CARREFOUR",),
+        ("LOYER",),
+    ]
+    conn.close()
+
+    with pytest.raises(Exception):
+        sqlite3.connect(db_path).execute("SELECT * FROM transactions").fetchall()
+    with pytest.raises(Exception):
+        db_crypto.connect(db_path, "0" * 64)

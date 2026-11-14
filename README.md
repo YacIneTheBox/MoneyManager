@@ -131,7 +131,7 @@ pytest -v
 # tests/test_api.py ................ [ 36%]
 # tests/test_calculator.py ......... [ 72%]
 # tests/test_ingestion.py .......... [100%]
-# ======================== 11 passed in 0.12s =========================
+# ======================== 17 passed =========================
 ```
 
 ---
@@ -173,6 +173,30 @@ MoneyManager/
 ├── pytest.ini                   # Configuration pytest
 ├── requirements.txt             # Dépendances Python du projet
 └── README.md                    # Documentation complète du projet
+```
+
+---
+
+## 🔐 Sécurité & Chiffrement des Données
+
+- **Base chiffrée (SQLCipher, AES-256)** : `budget.db` est illisible sans sa clé. Une base existante en clair est convertie automatiquement au premier démarrage, puis vérifiée table par table.
+- **Clé de chiffrement** : générée au premier lancement dans `~/.config/AuraMoney/db.key` (Linux), `%APPDATA%\AuraMoney\db.key` (Windows) ou `~/Library/Application Support/AuraMoney/db.key` (macOS), avec les permissions `0600`. ⚠️ **Sauvegardez ce fichier** : sans lui, la base est irrécupérable.
+- **Coffre-fort (mot de passe maître)** : PBKDF2-SHA256 (600 000 itérations), jetons de session de 12 h.
+- **Réseau** : serveur lié à `127.0.0.1`, CORS limité aux origines locales, CSP stricte (aucun script inline ni `eval`).
+
+| Variable d'environnement | Rôle |
+|---|---|
+| `AURA_DB_KEY` | Clé SQLCipher (64 caractères hex), prioritaire sur le fichier de clé |
+| `AURA_DB_KEY_FILE` | Emplacement alternatif du fichier de clé |
+| `AURA_DATA_DIR` | Dossier de la base et du calendrier (par défaut : racine du projet en dev, `~/.local/share/AuraMoney` pour l'app packagée) |
+| `AURA_ALLOW_PLAINTEXT_DB=1` | Désactive le chiffrement (déconseillé) |
+
+## 📦 Application Desktop (Tauri)
+
+```bash
+# Prérequis Linux (Manjaro/Arch) : sudo pacman -S rust webkit2gtk-4.1
+./packaging/build_desktop.sh
+# Installeurs générés dans frontend/src-tauri/target/release/bundle/ (.deb, .AppImage, .rpm)
 ```
 
 ---

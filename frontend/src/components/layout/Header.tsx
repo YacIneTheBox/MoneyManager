@@ -6,7 +6,7 @@ export const Header: React.FC = () => {
   const { budget, syncing, syncBudget, vaultHasPassword, lockVault } = useBudget();
 
   const cycleText = budget?.cycle_start && budget?.cycle_end
-    ? `${budget.cycle_start} &rarr; ${budget.cycle_end}`
+    ? `${budget.cycle_start} → ${budget.cycle_end}`
     : 'Cycle en cours';
 
   return (
@@ -24,8 +24,9 @@ export const Header: React.FC = () => {
               </span>
               <span
                 className="hidden sm:inline-block text-[11px] font-mono px-2 py-0.5 rounded-full bg-gold-400/10 text-gold-300 border border-gold-400/20"
-                dangerouslySetInnerHTML={{ __html: cycleText }}
-              />
+              >
+                {cycleText}
+              </span>
             </div>
             <p className="text-[11px] text-slate-400 hidden sm:block">
               Budget dynamique, Smart Rollover &amp; Prédictions

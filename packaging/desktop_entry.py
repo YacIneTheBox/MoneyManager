@@ -6,6 +6,8 @@ Point d'entrée autonome pour le sidecar backend compilé (PyInstaller / Tauri).
 import os
 import signal
 import sys
+import threading
+import time
 from pathlib import Path
 
 import uvicorn
@@ -16,6 +18,49 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from app.main import app  # noqa: E402
+
+
+def _process_alive(pid: int) -> bool:
+    if sys.platform.startswith("win"):
+        import ctypes
+
+        SYNCHRONIZE = 0x00100000
+        handle = ctypes.windll.kernel32.OpenProcess(SYNCHRONIZE, False, pid)
+        if not handle:
+            return False
+        try:
+            # WAIT_TIMEOUT (0x102) => le processus tourne encore
+            return ctypes.windll.kernel32.WaitForSingleObject(handle, 0) == 0x102
+        finally:
+            ctypes.windll.kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _watch_parent(server: uvicorn.Server) -> None:
+    """
+    Arrête le serveur si l'application Tauri parente disparaît (fermeture, crash, kill).
+    Indispensable avec PyInstaller --onefile : le kill du sidecar ne tue que le bootloader
+    et laisserait sinon ce processus orphelin, port 8000 toujours occupé.
+    """
+    raw_pid = os.environ.get("AURA_PARENT_PID")
+    if not raw_pid or not raw_pid.isdigit():
+        return
+    parent_pid = int(raw_pid)
+
+    def _loop() -> None:
+        while not server.should_exit:
+            if not _process_alive(parent_pid):
+                server.should_exit = True
+                return
+            time.sleep(1.5)
+
+    threading.Thread(target=_loop, name="aura-parent-watchdog", daemon=True).start()
 
 
 def main() -> None:
@@ -36,6 +81,7 @@ def main() -> None:
 
     signal.signal(signal.SIGTERM, _handle_shutdown)
     signal.signal(signal.SIGINT, _handle_shutdown)
+    _watch_parent(server)
 
     server.run()
 

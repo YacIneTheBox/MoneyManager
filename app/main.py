@@ -142,20 +142,26 @@ app.add_middleware(
 )
 
 
+# CSP stricte : aucun script inline ni eval (le bundle Vite n'en a pas besoin)
+CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "connect-src 'self' http://localhost:8000 http://127.0.0.1:8000 "
+    "http://localhost:5173 http://127.0.0.1:5173 ws://localhost:5173; "
+    "img-src 'self' data: blob:; "
+    "font-src 'self' https://fonts.gstatic.com data:; "
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+    "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none';"
+)
+
+
 @app.middleware("http")
 async def security_headers_middleware(request: Request, call_next):
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-    response.headers["Content-Security-Policy"] = (
-        "default-src 'self' 'unsafe-inline' 'unsafe-eval' tauri: https://tauri.localhost data: blob:; "
-        "connect-src 'self' http://localhost:8000 http://127.0.0.1:8000 http://localhost:5173 "
-        "http://127.0.0.1:5173 http://localhost:11434 tauri: https://tauri.localhost; "
-        "img-src 'self' data: blob:; "
-        "font-src 'self' https://fonts.gstatic.com data:; "
-        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com;"
-    )
+    response.headers["Content-Security-Policy"] = CONTENT_SECURITY_POLICY
     return response
 
 
@@ -223,19 +229,15 @@ def serve_frontend():
     dist_index = BASE_DIR / "frontend" / "dist" / "index.html"
     if dist_index.exists():
         return FileResponse(dist_index)
-    index_path = BASE_DIR / "frontend" / "index.html"
-    if index_path.exists():
-        return FileResponse(index_path)
-    legacy_path = BASE_DIR / "frontend" / "index.legacy.html"
-    if legacy_path.exists():
-        return FileResponse(legacy_path)
-    return {"message": "Frontend not found. Visit /docs for API documentation."}
+    return {"message": "Frontend non compilé (cd frontend && npm run build). API : /docs"}
 
 
 @app.get("/assets/{file_path:path}", include_in_schema=False)
 def serve_dist_assets(file_path: str):
-    asset_file = BASE_DIR / "frontend" / "dist" / "assets" / file_path
-    if asset_file.exists() and asset_file.is_file():
+    assets_dir = (BASE_DIR / "frontend" / "dist" / "assets").resolve()
+    asset_file = (assets_dir / file_path).resolve()
+    # Empêche la traversée de répertoire (/assets/../../budget.db)
+    if asset_file.is_relative_to(assets_dir) and asset_file.is_file():
         return FileResponse(asset_file)
     raise HTTPException(status_code=404, detail="Asset not found")
 

@@ -14,11 +14,13 @@ fn main() {
         .setup(|app| {
             // Lancement automatique du sidecar Python compilé (aura-engine) sur 127.0.0.1:8000
             if let Ok(sidecar_cmd) = app.shell().sidecar("aura-engine") {
+                // Le sidecar surveille ce PID et s'arrête dès que l'application disparaît
+                let sidecar_cmd = sidecar_cmd.env("AURA_PARENT_PID", std::process::id().to_string());
                 if let Ok((_rx, child)) = sidecar_cmd.spawn() {
                     let state = app.state::<SidecarState>();
                     if let Ok(mut guard) = state.0.lock() {
                         *guard = Some(child);
-                    }
+                    };
                 }
             }
             Ok(())
@@ -33,7 +35,7 @@ fn main() {
                     if let Some(child) = guard.take() {
                         let _ = child.kill();
                     }
-                }
+                };
             }
         });
 }

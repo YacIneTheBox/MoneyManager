@@ -2,7 +2,6 @@ from logging.config import fileConfig
 import sys
 from pathlib import Path
 
-from sqlalchemy import engine_from_config, pool
 from alembic import context
 
 # Ensure project root is on sys.path
@@ -10,7 +9,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from app.database import SQLALCHEMY_DATABASE_URL, Base
+from app.database import SQLALCHEMY_DATABASE_URL, Base, engine as app_engine
 import app.models  # noqa: F401 - register models on Base.metadata
 
 config = context.config
@@ -45,11 +44,8 @@ def run_migrations_online() -> None:
     connectable = config.attributes.get("connection", None)
 
     if connectable is None:
-        connectable = engine_from_config(
-            config.get_section(config.config_ini_section, {}),
-            prefix="sqlalchemy.",
-            poolclass=pool.NullPool,
-        )
+        # Réutilise le moteur applicatif (connexion SQLCipher déverrouillée par la clé)
+        connectable = app_engine
         with connectable.connect() as connection:
             context.configure(
                 connection=connection,

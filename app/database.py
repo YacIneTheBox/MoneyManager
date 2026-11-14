@@ -1,16 +1,69 @@
+import logging
+import os
+import sys
 from pathlib import Path
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import sessionmaker, DeclarativeBase
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-DB_PATH = BASE_DIR / "budget.db"
+from app import db_crypto
+
+logger = logging.getLogger(__name__)
+
+# Ressources embarquées (alembic, frontend/dist) : dossier du projet ou bundle PyInstaller
+BASE_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+
+
+def _resolve_data_dir() -> Path:
+    """
+    Dossier des données utilisateur.
+    - AURA_DATA_DIR si défini ;
+    - application packagée : dossier de données utilisateur de l'OS (le bundle PyInstaller
+      est extrait dans un dossier temporaire supprimé à chaque fermeture) ;
+    - développement : racine du projet.
+    """
+    env_dir = os.environ.get("AURA_DATA_DIR")
+    if env_dir:
+        return Path(env_dir).expanduser()
+    if getattr(sys, "frozen", False):
+        return db_crypto.user_data_dir()
+    return Path(__file__).resolve().parent.parent
+
+
+DATA_DIR = _resolve_data_dir()
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+DB_PATH = DATA_DIR / "budget.db"
 SQLALCHEMY_DATABASE_URL = f"sqlite:///{DB_PATH}"
 
-engine = create_engine(
-    SQLALCHEMY_DATABASE_URL, connect_args={"check_same_thread": False}
-)
+# Chiffrement au repos SQLCipher. Désactivable uniquement de façon explicite (déconseillé).
+DB_ENCRYPTION_ENABLED = os.environ.get("AURA_ALLOW_PLAINTEXT_DB") != "1"
+
+
+def _build_engine():
+    if not DB_ENCRYPTION_ENABLED:
+        logger.warning("AURA_ALLOW_PLAINTEXT_DB=1 : base de données NON chiffrée.")
+        return create_engine(SQLALCHEMY_DATABASE_URL, connect_args={"check_same_thread": False})
+
+    if not db_crypto.is_available():
+        raise RuntimeError(
+            "Le module 'sqlcipher3' est requis pour chiffrer la base de données "
+            "(pip install sqlcipher3-binary). Pour forcer une base en clair : AURA_ALLOW_PLAINTEXT_DB=1."
+        )
+
+    hex_key = db_crypto.load_or_create_key()
+    if db_crypto.is_plaintext_database(DB_PATH):
+        logger.warning("Base en clair détectée : chiffrement SQLCipher de %s ...", DB_PATH)
+        db_crypto.encrypt_plaintext_database(DB_PATH, hex_key)
+        logger.warning("Base chiffrée avec succès.")
+
+    return create_engine(
+        "sqlite://",
+        creator=lambda: db_crypto.connect(DB_PATH, hex_key),
+    )
+
+
+engine = _build_engine()
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 

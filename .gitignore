@@ -36,3 +36,11 @@ graphify-out/
 .idea/
 .vscode/
 .DS_Store
+
+# Tauri build outputs & sidecar binaries
+frontend/src-tauri/target/
+frontend/src-tauri/binaries/
+frontend/src-tauri/gen/
+
+# Clé de chiffrement locale (ne jamais versionner)
+*.key

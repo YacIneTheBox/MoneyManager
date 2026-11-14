@@ -8,8 +8,9 @@ from sqlalchemy.orm import Session
 from app import models
 from app.schemas import UpcomingEvent
 
-BASE_DIR = Path(__file__).resolve().parent.parent.parent
-DEFAULT_ICS_PATH = BASE_DIR / "my_calendar.ics"
+from app.database import DATA_DIR
+
+DEFAULT_ICS_PATH = DATA_DIR / "my_calendar.ics"
 
 
 class CalendarService:
