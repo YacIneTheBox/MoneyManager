@@ -44,3 +44,6 @@ frontend/src-tauri/gen/
 
 # Clé de chiffrement locale (ne jamais versionner)
 *.key
+
+# Dépendances Node
+node_modules/
