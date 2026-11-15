@@ -6,6 +6,7 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import sessionmaker, DeclarativeBase
+from sqlalchemy.pool import QueuePool
 
 from app import db_crypto
 
@@ -57,9 +58,17 @@ def _build_engine():
         db_crypto.encrypt_plaintext_database(DB_PATH, hex_key)
         logger.warning("Base chiffrée avec succès.")
 
+    # QueuePool explicite : l'URL "sqlite://" ferait choisir à SQLAlchemy un SingletonThreadPool
+    # (prévu pour une base en mémoire mono-thread). Celui-ci partage une connexion entre requêtes
+    # async concurrentes et ferme des connexions encore utilisées par d'autres threads, ce qui
+    # provoque des segfaults / blocages de SQLCipher dès que le frontend lance des requêtes en parallèle.
     return create_engine(
         "sqlite://",
         creator=lambda: db_crypto.connect(DB_PATH, hex_key),
+        poolclass=QueuePool,
+        pool_size=5,
+        max_overflow=10,
+        pool_timeout=15,
     )
 
 

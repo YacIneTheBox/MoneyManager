@@ -57,7 +57,10 @@ def _watch_parent(server: uvicorn.Server) -> None:
         while not server.should_exit:
             if not _process_alive(parent_pid):
                 server.should_exit = True
-                return
+                # Si le serveur est bloqué, l'arrêt propre n'aboutit jamais et le port 8000
+                # resterait occupé par un moteur figé : on force la sortie après un délai.
+                time.sleep(5)
+                os._exit(0)
             time.sleep(1.5)
 
     threading.Thread(target=_loop, name="aura-parent-watchdog", daemon=True).start()

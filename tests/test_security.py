@@ -167,3 +167,13 @@ def test_plaintext_database_is_encrypted_without_data_loss(tmp_path):
         sqlite3.connect(db_path).execute("SELECT * FROM transactions").fetchall()
     with pytest.raises(Exception):
         db_crypto.connect(db_path, "0" * 64)
+
+
+def test_engine_pool_is_thread_safe():
+    """Régression : un SingletonThreadPool partage/ferme des connexions SQLCipher entre
+    requêtes concurrentes et fait planter (segfault) ou figer le moteur."""
+    from sqlalchemy.pool import SingletonThreadPool, StaticPool
+
+    from app.database import engine
+
+    assert not isinstance(engine.pool, (SingletonThreadPool, StaticPool))

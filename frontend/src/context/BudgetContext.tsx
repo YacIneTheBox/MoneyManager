@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
-import { api } from '../services/api';
+import { api, waitForEngine } from '../services/api';
 import {
   Account,
   BudgetCalculationResponse,
@@ -16,7 +16,11 @@ interface NotificationState {
   type: 'success' | 'error' | 'info';
 }
 
+/** État du moteur local : la fenêtre s'ouvre souvent avant que le sidecar ne réponde */
+export type EngineStatus = 'starting' | 'ready' | 'unreachable';
+
 interface BudgetContextType {
+  engineStatus: EngineStatus;
   settings: BudgetSettings | null;
   budget: BudgetCalculationResponse | null;
   transactions: Transaction[];
@@ -58,6 +62,7 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [importAccountId, setImportAccountId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
+  const [engineStatus, setEngineStatus] = useState<EngineStatus>('starting');
   const [vaultHasPassword, setVaultHasPassword] = useState(false);
   const [vaultLocked, setVaultLocked] = useState(false);
   const [notification, setNotification] = useState<NotificationState | null>(null);
@@ -93,6 +98,12 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const refreshAll = useCallback(async () => {
     try {
       setSyncing(true);
+      setEngineStatus((s) => (s === 'ready' ? s : 'starting'));
+      if (!(await waitForEngine())) {
+        setEngineStatus('unreachable');
+        return;
+      }
+      setEngineStatus('ready');
       const status = await api.getVaultStatus();
       setVaultHasPassword(status.has_password);
       setVaultLocked(status.is_locked);
@@ -262,6 +273,7 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   return (
     <BudgetContext.Provider
       value={{
+        engineStatus,
         settings,
         budget,
         transactions,

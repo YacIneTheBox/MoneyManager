@@ -21,6 +21,10 @@ export default defineConfig({
       '/events': 'http://127.0.0.1:8000',
       '/transactions': 'http://127.0.0.1:8000',
       '/health': 'http://127.0.0.1:8000',
+      '/auth': 'http://127.0.0.1:8000',
+      '/accounts': 'http://127.0.0.1:8000',
+      '/bank': 'http://127.0.0.1:8000',
+      '/ai': 'http://127.0.0.1:8000',
     },
   },
   build: {

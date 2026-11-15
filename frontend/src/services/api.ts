@@ -64,16 +64,54 @@ export function setVaultToken(token: string | null): void {
   }
 }
 
+// Délai maximal d'une requête : sans lui, un serveur figé laisse les indicateurs de
+// synchronisation tourner indéfiniment. Les opérations qui sollicitent l'IA ou la banque
+// (classification opération par opération) disposent d'un délai beaucoup plus long.
+const DEFAULT_TIMEOUT_MS = 30_000;
+const SLOW_TIMEOUT_MS = 10 * 60_000;
+const SLOW_PATHS = ['/transactions/ingest', '/transactions/classify', '/budget/sync-calendar', '/bank/', '/ai/test'];
+
 async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers || {});
   const token = getVaultToken();
   if (token && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${token}`);
   }
-  return fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers,
-  });
+  const timeoutMs = SLOW_PATHS.some((p) => path.startsWith(p)) ? SLOW_TIMEOUT_MS : DEFAULT_TIMEOUT_MS;
+  try {
+    return await fetch(`${API_BASE}${path}`, {
+      ...init,
+      headers,
+      signal: init.signal ?? AbortSignal.timeout(timeoutMs),
+    });
+  } catch (err) {
+    if (err instanceof DOMException && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+      throw new Error("Le moteur Aura ne répond pas. Relancez l'application si le problème persiste.");
+    }
+    if (err instanceof TypeError) {
+      throw new Error("Impossible de joindre le moteur Aura (serveur arrêté ?).");
+    }
+    throw err;
+  }
+}
+
+/**
+ * Attend que le moteur réponde sur /health. Au lancement de l'application desktop, la fenêtre
+ * est prête avant le sidecar (décompression PyInstaller + migrations) : sans cette attente, la
+ * première requête échoue et l'interface s'affiche vide sans proposer le déverrouillage.
+ */
+export async function waitForEngine(maxWaitMs = 45_000): Promise<boolean> {
+  const deadline = Date.now() + maxWaitMs;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`${API_BASE}/health`, { signal: AbortSignal.timeout(2_000) });
+      if (res.ok) return true;
+    } catch {
+      // moteur pas encore démarré
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+  return false;
 }
 
 async function handleResponse<T>(res: Response, skipLockRedirect = false): Promise<T> {
