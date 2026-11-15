@@ -16,7 +16,7 @@ import {
 export const DashboardTab: React.FC<{ onNavigateToTab: (tab: any) => void }> = ({
   onNavigateToTab,
 }) => {
-  const { budget, settings, transactions, calendarEvents, syncBudget, showNotification } = useBudget();
+  const { budget, settings, transactions, calendarEvents, syncBudget, showNotification, importAccountId } = useBudget();
   const [quickInput, setQuickInput] = useState('');
   const [isClassifying, setIsClassifying] = useState(false);
 
@@ -26,7 +26,7 @@ export const DashboardTab: React.FC<{ onNavigateToTab: (tab: any) => void }> = (
 
     try {
       setIsClassifying(true);
-      const res = await api.classifyTransaction(quickInput.trim());
+      const res = await api.classifyTransaction(quickInput.trim(), undefined, importAccountId);
       showNotification(
         `Transaction enregistrée : ${res.clean_merchant} (-${res.amount.toFixed(2)} €)`,
         'success'

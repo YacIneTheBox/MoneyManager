@@ -108,7 +108,7 @@ def test_alembic_migrations_fresh_and_idempotent(tmp_path):
 
     with temp_engine.connect() as conn:
         version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
-        assert version == "0002"
+        assert version == "0005"
         cols = [c["name"] for c in inspect(conn).get_columns("budget_settings")]
         assert "vault_password_hash" in cols
         assert "vault_salt" in cols

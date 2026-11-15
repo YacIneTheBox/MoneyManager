@@ -17,6 +17,55 @@ OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://localhost:11434")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:7b-instruct")
 OLLAMA_VISION_MODEL = os.getenv("OLLAMA_VISION_MODEL", "gemma4:e2b")
 
+# Fournisseurs IA externes compatibles avec l'API OpenAI (/chat/completions).
+# Les modèles par défaut sont modifiables dans les Paramètres (liste live via GET /ai/models).
+CLOUD_PROVIDER_PRESETS: Dict[str, Dict[str, str]] = {
+    "openai": {
+        "label": "OpenAI",
+        "base_url": "https://api.openai.com/v1",
+        "text_model": "gpt-4o-mini",
+        "vision_model": "gpt-4o-mini",
+    },
+    "groq": {
+        "label": "Groq",
+        "base_url": "https://api.groq.com/openai/v1",
+        "text_model": "llama-3.3-70b-versatile",
+        "vision_model": "meta-llama/llama-4-scout-17b-16e-instruct",
+    },
+    "mistral": {
+        "label": "Mistral AI",
+        "base_url": "https://api.mistral.ai/v1",
+        "text_model": "mistral-small-latest",
+        "vision_model": "mistral-small-latest",
+    },
+    "custom": {
+        "label": "Personnalisé (compatible OpenAI)",
+        "base_url": "",
+        "text_model": "",
+        "vision_model": "",
+    },
+}
+SUPPORTED_PROVIDERS = ("ollama",) + tuple(CLOUD_PROVIDER_PRESETS.keys())
+
+
+class LLMProviderError(RuntimeError):
+    """Erreur de configuration ou d'appel du fournisseur IA (message affichable)."""
+
+
+def _extract_json_object(text: str) -> Dict[str, Any]:
+    """Parse une réponse JSON, en tolérant les blocs ```json ... ``` ajoutés par certains modèles."""
+    text = (text or "").strip()
+    try:
+        data = json.loads(text)
+        return data if isinstance(data, dict) else {}
+    except json.JSONDecodeError:
+        pass
+    start, end = text.find("{"), text.rfind("}")
+    if start != -1 and end > start:
+        data = json.loads(text[start : end + 1])
+        return data if isinstance(data, dict) else {}
+    raise ValueError("Réponse IA non JSON")
+
 DATE_ISO_RE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
 DATE_SLASH_RE = re.compile(r"\b0?(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{2,4}))?\b")
 
@@ -247,8 +296,126 @@ class LLMService:
         self.model = model
         self.vision_model = vision_model
         self._installed_models_cache: Optional[List[Dict[str, Any]]] = None
+        # Fournisseur actif : "ollama" (local, par défaut) ou un fournisseur cloud compatible OpenAI
+        self.provider = "ollama"
+        self.cloud_base_url = ""
+        self.cloud_api_key = ""
+        self.cloud_text_model = ""
+        self.cloud_vision_model = ""
+
+    # ------------------------------------------------------------------
+    # Configuration du fournisseur
+    # ------------------------------------------------------------------
+    def configure(
+        self,
+        provider: Optional[str] = "ollama",
+        api_base_url: Optional[str] = None,
+        api_key: Optional[str] = None,
+        text_model: Optional[str] = None,
+        vision_model: Optional[str] = None,
+    ) -> None:
+        provider = (provider or "ollama").strip().lower()
+        if provider not in SUPPORTED_PROVIDERS:
+            provider = "ollama"
+        self.provider = provider
+        preset = CLOUD_PROVIDER_PRESETS.get(provider, {})
+        self.cloud_base_url = (api_base_url or preset.get("base_url") or "").strip().rstrip("/")
+        self.cloud_api_key = (api_key or "").strip()
+        self.cloud_text_model = (text_model or preset.get("text_model") or "").strip()
+        self.cloud_vision_model = (vision_model or preset.get("vision_model") or self.cloud_text_model).strip()
+        self._installed_models_cache = None
+
+    @property
+    def is_cloud(self) -> bool:
+        return self.provider != "ollama"
+
+    def _cloud_headers(self) -> Dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        if self.cloud_api_key:
+            headers["Authorization"] = f"Bearer {self.cloud_api_key}"
+        return headers
+
+    def _ensure_cloud_ready(self) -> None:
+        if not self.cloud_base_url:
+            raise LLMProviderError("URL de l'API du fournisseur IA non configurée.")
+        if self.provider != "custom" and not self.cloud_api_key:
+            label = CLOUD_PROVIDER_PRESETS[self.provider]["label"]
+            raise LLMProviderError(f"Clé API {label} manquante (Paramètres → Fournisseur IA).")
+
+    async def _generate_json(
+        self,
+        prompt: str,
+        model: str,
+        timeout: float,
+        images_b64: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        """Point d'entrée unique : envoie le prompt au fournisseur actif et renvoie le JSON parsé."""
+        if not self.is_cloud:
+            payload: Dict[str, Any] = {
+                "model": model,
+                "prompt": prompt,
+                "stream": False,
+                "format": "json",
+                "options": {"temperature": 0},
+            }
+            if images_b64:
+                payload["images"] = images_b64
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                response = await client.post(f"{self.base_url}/api/generate", json=payload)
+                response.raise_for_status()
+                return _extract_json_object(response.json().get("response", "{}"))
+
+        self._ensure_cloud_ready()
+        content: Any = prompt
+        if images_b64:
+            content = [{"type": "text", "text": prompt}] + [
+                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{img}"}}
+                for img in images_b64
+            ]
+        payload = {
+            "model": model,
+            "messages": [{"role": "user", "content": content}],
+            "temperature": 0,
+            "response_format": {"type": "json_object"},
+        }
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.post(
+                f"{self.cloud_base_url}/chat/completions",
+                json=payload,
+                headers=self._cloud_headers(),
+            )
+            if response.status_code in (401, 403):
+                raise LLMProviderError("Clé API refusée par le fournisseur IA (401/403).")
+            if response.status_code == 429:
+                raise LLMProviderError("Quota du fournisseur IA dépassé (429). Réessayez plus tard.")
+            response.raise_for_status()
+            message = (response.json().get("choices") or [{}])[0].get("message") or {}
+            return _extract_json_object(message.get("content") or "{}")
+
+    async def list_available_models(self) -> List[str]:
+        """Liste les modèles du fournisseur actif (Ollama : modèles installés ; cloud : GET /models)."""
+        if not self.is_cloud:
+            return [m.get("name", "") for m in await self.discover_installed_models() if m.get("name")]
+        self._ensure_cloud_ready()
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            response = await client.get(f"{self.cloud_base_url}/models", headers=self._cloud_headers())
+            if response.status_code in (401, 403):
+                raise LLMProviderError("Clé API refusée par le fournisseur IA (401/403).")
+            response.raise_for_status()
+            items = response.json().get("data", [])
+            return sorted({str(m.get("id")) for m in items if isinstance(m, dict) and m.get("id")})
+
+    async def test_connection(self) -> Dict[str, Any]:
+        """Vérifie la connexion avec une mini-requête JSON réelle."""
+        model = await self._resolve_text_model()
+        data = await self._generate_json(
+            'Réponds uniquement avec ce JSON : {"ok": true}', model=model, timeout=30.0
+        )
+        return {"ok": bool(data.get("ok", True)), "provider": self.provider, "model": model}
 
     async def discover_installed_models(self) -> List[Dict[str, Any]]:
+        if self.is_cloud:
+            return []
         if self._installed_models_cache is not None:
             return self._installed_models_cache
         try:
@@ -264,6 +431,9 @@ class LLMService:
         return []
 
     async def _resolve_text_model(self, preferred: Optional[str] = None) -> str:
+        # En mode cloud, les préférences de modèles Ollama ne s'appliquent pas
+        if self.is_cloud:
+            return self.cloud_text_model
         installed = await self.discover_installed_models()
         installed_names = [m.get("name", "") for m in installed if m.get("name")]
         candidates = [
@@ -281,6 +451,8 @@ class LLMService:
         return next((c for c in candidates if c), "qwen2.5:7b-instruct")
 
     async def _resolve_vision_candidates(self, preferred: Optional[str] = None) -> List[str]:
+        if self.is_cloud:
+            return [self.cloud_vision_model] if self.cloud_vision_model else []
         installed = await self.discover_installed_models()
         installed_names = [m.get("name", "") for m in installed if m.get("name")]
         vision_capable_installed = [
@@ -360,22 +532,9 @@ EXPECTED JSON STRUCTURE:
 
         chosen_model = await self._resolve_text_model(model_override)
         prompt = self._build_prompt(raw_transaction)
-        payload = {
-            "model": chosen_model,
-            "prompt": prompt,
-            "stream": False,
-            "format": "json",
-            "options": {"temperature": 0},
-        }
-
         parsed_data: Dict[str, Any] = {}
         try:
-            async with httpx.AsyncClient(timeout=45.0) as client:
-                response = await client.post(f"{self.base_url}/api/generate", json=payload)
-                response.raise_for_status()
-                result = response.json()
-                raw_json_str = result.get("response", "{}")
-                parsed_data = json.loads(raw_json_str)
+            parsed_data = await self._generate_json(prompt, model=chosen_model, timeout=45.0)
         except Exception:
             if regex_amount is None:
                 raise
@@ -458,23 +617,15 @@ Output MUST be strictly valid JSON with this structure:
         candidate_models = await self._resolve_vision_candidates(vision_model)
         last_err: Optional[Exception] = None
         for model_name in candidate_models:
-            payload = {
-                "model": model_name,
-                "prompt": prompt,
-                "images": [b64_image],
-                "stream": False,
-                "format": "json",
-                "options": {"temperature": 0},
-            }
             try:
-                async with httpx.AsyncClient(timeout=90.0) as client:
-                    response = await client.post(f"{self.base_url}/api/generate", json=payload)
-                    response.raise_for_status()
-                    raw_json = response.json().get("response", "{}")
-                    data = json.loads(raw_json)
-                    txs = data.get("transactions", [])
-                    if isinstance(txs, list) and len(txs) > 0:
-                        return txs, model_name
+                data = await self._generate_json(
+                    prompt, model=model_name, timeout=90.0, images_b64=[b64_image]
+                )
+                txs = data.get("transactions", [])
+                if isinstance(txs, list) and len(txs) > 0:
+                    return txs, model_name
+            except LLMProviderError:
+                raise
             except Exception as e:
                 last_err = e
                 continue
@@ -526,20 +677,10 @@ Réponds UNIQUEMENT en JSON valide sous cette forme :
   ]
 }}"""
 
-        payload = {
-            "model": chosen_model,
-            "prompt": prompt,
-            "stream": False,
-            "format": "json",
-            "options": {"temperature": 0},
-        }
-        async with httpx.AsyncClient(timeout=45.0) as client:
-            response = await client.post(f"{self.base_url}/api/generate", json=payload)
-            response.raise_for_status()
-            data = json.loads(response.json().get("response", "{}"))
-            txs = data.get("transactions", [])
-            if isinstance(txs, list):
-                return txs, chosen_model
+        data = await self._generate_json(prompt, model=chosen_model, timeout=60.0)
+        txs = data.get("transactions", [])
+        if isinstance(txs, list):
+            return txs, chosen_model
         return [], chosen_model
 
     async def estimate_event_cost(
@@ -562,17 +703,6 @@ EXPECTED JSON STRUCTURE:
     "has_cost": false
 }}"""
 
-        payload = {
-            "model": chosen_model,
-            "prompt": prompt,
-            "stream": False,
-            "format": "json",
-            "options": {"temperature": 0},
-        }
-
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            response = await client.post(f"{self.base_url}/api/generate", json=payload)
-            response.raise_for_status()
-            data = json.loads(response.json().get("response", "{}"))
-            cost = float(data.get("estimated_cost", 0.0) or 0.0)
-            return round(abs(cost), 2)
+        data = await self._generate_json(prompt, model=chosen_model, timeout=30.0)
+        cost = float(data.get("estimated_cost", 0.0) or 0.0)
+        return round(abs(cost), 2)

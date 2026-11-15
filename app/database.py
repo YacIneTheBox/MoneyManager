@@ -96,31 +96,50 @@ def run_database_migrations(target_engine=None) -> None:
     alembic_cfg.set_main_option("script_location", str(BASE_DIR / "alembic"))
     alembic_cfg.attributes["configure_logger"] = False
 
-    with active_engine.begin() as conn:
-        alembic_cfg.attributes["connection"] = conn
-        inspector = inspect(conn)
-        table_names = inspector.get_table_names()
+    with active_engine.connect() as conn:
+        # Les migrations "batch" de SQLite recréent les tables : la vérification des clés
+        # étrangères doit être suspendue (hors transaction), puis vérifiée à la fin.
+        conn.exec_driver_sql("PRAGMA foreign_keys=OFF")
+        conn.commit()
+        try:
+            with conn.begin():
+                _run_migrations_on_connection(conn, alembic_cfg)
+            violations = conn.exec_driver_sql("PRAGMA foreign_key_check").fetchall()
+            if violations:
+                raise RuntimeError(f"Migration : clés étrangères incohérentes {violations[:5]}")
+        finally:
+            conn.exec_driver_sql("PRAGMA foreign_keys=ON")
+            conn.commit()
 
-        if "budget_settings" in table_names and "alembic_version" not in table_names:
-            cols = [c["name"] for c in inspector.get_columns("budget_settings")]
-            # Harmoniser d'éventuelles bases très anciennes avant de tamponner 0001
-            legacy_columns = {
-                "current_bank_balance": "FLOAT DEFAULT 1500.0 NOT NULL",
-                "payday_day": "INTEGER DEFAULT 1 NOT NULL",
-                "rollover_mode": "VARCHAR DEFAULT 'smooth' NOT NULL",
-                "round_up_savings_enabled": "BOOLEAN DEFAULT 1 NOT NULL",
-                "preferred_llm_model": "VARCHAR DEFAULT 'qwen2.5:7b-instruct' NOT NULL",
-                "preferred_vision_model": "VARCHAR DEFAULT 'gemma4:e2b' NOT NULL",
-            }
-            for col_name, col_def in legacy_columns.items():
-                if col_name not in cols:
-                    conn.execute(
-                        text(f"ALTER TABLE budget_settings ADD COLUMN {col_name} {col_def}")
-                    )
 
-            if "vault_password_hash" in cols:
-                command.stamp(alembic_cfg, "0002")
-            else:
-                command.stamp(alembic_cfg, "0001")
+def _run_migrations_on_connection(conn, alembic_cfg: Config) -> None:
+    alembic_cfg.attributes["connection"] = conn
+    inspector = inspect(conn)
+    table_names = inspector.get_table_names()
+    # Restes d'une migration "batch" interrompue (tables temporaires vides d'Alembic)
+    for leftover in [t for t in table_names if t.startswith("_alembic_tmp_")]:
+        conn.exec_driver_sql(f'DROP TABLE "{leftover}"')
 
-        command.upgrade(alembic_cfg, "head")
+    if "budget_settings" in table_names and "alembic_version" not in table_names:
+        cols = [c["name"] for c in inspector.get_columns("budget_settings")]
+        # Harmoniser d'éventuelles bases très anciennes avant de tamponner 0001
+        legacy_columns = {
+            "current_bank_balance": "FLOAT DEFAULT 1500.0 NOT NULL",
+            "payday_day": "INTEGER DEFAULT 1 NOT NULL",
+            "rollover_mode": "VARCHAR DEFAULT 'smooth' NOT NULL",
+            "round_up_savings_enabled": "BOOLEAN DEFAULT 1 NOT NULL",
+            "preferred_llm_model": "VARCHAR DEFAULT 'qwen2.5:7b-instruct' NOT NULL",
+            "preferred_vision_model": "VARCHAR DEFAULT 'gemma4:e2b' NOT NULL",
+        }
+        for col_name, col_def in legacy_columns.items():
+            if col_name not in cols:
+                conn.execute(
+                    text(f"ALTER TABLE budget_settings ADD COLUMN {col_name} {col_def}")
+                )
+
+        if "vault_password_hash" in cols:
+            command.stamp(alembic_cfg, "0002")
+        else:
+            command.stamp(alembic_cfg, "0001")
+
+    command.upgrade(alembic_cfg, "head")

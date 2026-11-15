@@ -15,7 +15,7 @@ export const IngestionPreviewModal: React.FC<IngestionPreviewModalProps> = ({
   onClose,
   onSuccess,
 }) => {
-  const { syncBudget, showNotification } = useBudget();
+  const { syncBudget, showNotification, accounts, importAccountId, setImportAccountId } = useBudget();
   const [items, setItems] = useState<PreviewTransactionItem[]>(previewData.items);
   // Par défaut, désélectionner les doublons et les lignes suspectes
   const [selectedIndices, setSelectedIndices] = useState<Set<number>>(
@@ -56,7 +56,7 @@ export const IngestionPreviewModal: React.FC<IngestionPreviewModalProps> = ({
 
     try {
       setIsSubmitting(true);
-      const res = await api.confirmIngest(previewData.source_type, selectedItems);
+      const res = await api.confirmIngest(previewData.source_type, selectedItems, importAccountId);
       showNotification(
         `Import réussi : ${res.imported_count} transaction(s) ajoutée(s)`,
         'success'
@@ -104,6 +104,24 @@ export const IngestionPreviewModal: React.FC<IngestionPreviewModalProps> = ({
             <span className="text-slate-400">Total détecté :</span>
             <span className="font-bold font-mono text-white">{items.length}</span>
           </div>
+
+          {accounts.length > 1 && (
+            <label className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-obsidian-850 border border-gold-400/30">
+              <span className="text-slate-400">Compte débité :</span>
+              <select
+                value={importAccountId ?? ''}
+                onChange={(e) => setImportAccountId(e.target.value ? Number(e.target.value) : null)}
+                className="bg-transparent font-bold text-white outline-none"
+              >
+                {accounts.map((a) => (
+                  <option key={a.id} value={a.is_primary ? '' : a.id} className="bg-obsidian-900">
+                    {a.name}
+                    {a.is_primary ? ' (principal)' : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
 
           {previewData.duplicate_count > 0 && (
             <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-amber-950/40 border border-amber-500/30 text-amber-300">

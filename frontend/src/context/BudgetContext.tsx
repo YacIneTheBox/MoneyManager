@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
 import { api } from '../services/api';
 import {
+  Account,
   BudgetCalculationResponse,
   BudgetSettings,
   CalendarEvent,
@@ -23,6 +24,11 @@ interface BudgetContextType {
   fixedBills: FixedBill[];
   calendarEvents: CalendarEvent[];
   merchantRules: MerchantRule[];
+  accounts: Account[];
+  /** Compte cible des imports et saisies rapides (null = compte principal) */
+  importAccountId: number | null;
+  setImportAccountId: (id: number | null) => void;
+  refreshAccounts: () => Promise<void>;
   loading: boolean;
   syncing: boolean;
   vaultHasPassword: boolean;
@@ -48,6 +54,8 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [fixedBills, setFixedBills] = useState<FixedBill[]>([]);
   const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[]>([]);
   const [merchantRules, setMerchantRules] = useState<MerchantRule[]>([]);
+  const [accounts, setAccounts] = useState<Account[]>([]);
+  const [importAccountId, setImportAccountId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [vaultHasPassword, setVaultHasPassword] = useState(false);
@@ -72,6 +80,16 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   }, []);
 
+  const refreshAccounts = useCallback(async () => {
+    try {
+      const fetched = await api.getAccounts();
+      setAccounts(fetched);
+      setImportAccountId((current) => (current && fetched.some((a) => a.id === current) ? current : null));
+    } catch {
+      // Ignore : la liste des comptes sera rechargée à la prochaine synchronisation
+    }
+  }, []);
+
   const refreshAll = useCallback(async () => {
     try {
       setSyncing(true);
@@ -85,13 +103,16 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return;
       }
 
-      const [fetchedSettings, fetchedTxs, fetchedGoals, fetchedBills, fetchedRules] = await Promise.all([
-        api.getSettings(),
-        api.getTransactions(),
-        api.getSavingsGoals(),
-        api.getFixedBills(),
-        api.getMerchantRules(),
-      ]);
+      const [fetchedSettings, fetchedTxs, fetchedGoals, fetchedBills, fetchedRules, fetchedAccounts] =
+        await Promise.all([
+          api.getSettings(),
+          api.getTransactions(),
+          api.getSavingsGoals(),
+          api.getFixedBills(),
+          api.getMerchantRules(),
+          api.getAccounts(),
+        ]);
+      setAccounts(fetchedAccounts);
 
       setSettings(fetchedSettings);
       setTransactions(fetchedTxs);
@@ -173,13 +194,14 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
         setBudget(syncResult.recalculated_budget);
         setTransactions(fetchedTxs);
+        await refreshAccounts();
       } catch (err) {
         showNotification(err instanceof Error ? err.message : 'Échec de synchronisation du budget', 'error');
       } finally {
         setSyncing(false);
       }
     },
-    [showNotification]
+    [showNotification, refreshAccounts]
   );
 
   const handleUpdateSettings = useCallback(
@@ -203,6 +225,32 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     refreshAll();
   }, [refreshAll]);
 
+  // Synchronisation bancaire automatique à l'ouverture (au plus toutes les 12 h :
+  // la DSP2 limite les accès sans l'utilisateur à 4 par jour et par compte)
+  const autoBankSyncDone = React.useRef(false);
+  useEffect(() => {
+    if (loading || vaultLocked || autoBankSyncDone.current) return;
+    autoBankSyncDone.current = true;
+    (async () => {
+      try {
+        const connections = await api.getBankConnections();
+        const staleBefore = Date.now() - 12 * 3600 * 1000;
+        const stale = connections.some(
+          (c) => c.status === 'active' && (!c.last_sync_at || new Date(`${c.last_sync_at}Z`).getTime() < staleBefore),
+        );
+        if (!stale) return;
+        const results = await api.syncAllBanks();
+        const imported = results.reduce((n, r) => n + r.imported_count, 0);
+        const failed = results.filter((r) => r.error);
+        if (imported > 0) showNotification(`Synchronisation bancaire : ${imported} nouvelle(s) opération(s)`, 'success');
+        if (failed.length > 0) showNotification(`Synchronisation bancaire : ${failed[0].error}`, 'error');
+        if (imported > 0) await syncBudget();
+      } catch {
+        // Silencieux : la synchronisation reste disponible manuellement dans l'onglet Comptes
+      }
+    })();
+  }, [loading, vaultLocked, showNotification, syncBudget]);
+
   useEffect(() => {
     const onVaultLocked = () => {
       setVaultLocked(true);
@@ -221,6 +269,10 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         fixedBills,
         calendarEvents,
         merchantRules,
+        accounts,
+        importAccountId,
+        setImportAccountId,
+        refreshAccounts,
         loading,
         syncing,
         vaultHasPassword,

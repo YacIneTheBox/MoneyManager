@@ -131,7 +131,7 @@ pytest -v
 # tests/test_api.py ................ [ 36%]
 # tests/test_calculator.py ......... [ 72%]
 # tests/test_ingestion.py .......... [100%]
-# ======================== 17 passed =========================
+# ======================== 48 passed =========================
 ```
 
 ---
@@ -191,6 +191,18 @@ MoneyManager/
 | `AURA_DATA_DIR` | Dossier de la base et du calendrier (par défaut : racine du projet en dev, `~/.local/share/AuraMoney` pour l'app packagée) |
 | `AURA_ALLOW_PLAINTEXT_DB=1` | Désactive le chiffrement (déconseillé) |
 
+## 🏦 Comptes Multiples & Synchronisation Bancaire
+
+- **Comptes & patrimoine** (onglet *Comptes & Patrimoine*) : compte courant, épargne, Livret A, LDDS, PEL, placements, espèces. Les comptes courants et espèces alimentent le budget quotidien ; l'épargne compte uniquement dans le patrimoine net (réglable par compte).
+- **Virements internes** : déplacent l'argent entre comptes sans être comptés comme dépenses (la médiane reste juste).
+- **Synchronisation bancaire Open Banking (DSP2)** via [Enable Banking](https://enablebanking.com/) — gratuit en *restricted production* pour vos propres comptes :
+  1. Créez une application sur le Control Panel Enable Banking et déclarez l'URL de redirection `http://127.0.0.1:8000/bank/callback`.
+  2. Dans Aura Money → *Comptes & Patrimoine* → *Synchronisation bancaire*, collez l'Application ID et la clé privée `.pem` (stockée dans la base chiffrée, jamais renvoyée).
+  3. Choisissez votre banque : l'authentification se fait **chez la banque**, Aura Money ne voit jamais vos identifiants.
+  4. Les dépenses des 90 derniers jours sont importées et classées (règles commerçants → heuristiques → IA), le solde réel de la banque fait foi. Les saisies manuelles identiques sont rapprochées au lieu d'être dupliquées.
+  5. Utilisez *Fusionner avec…* pour rattacher le compte bancaire à votre compte saisi manuellement.
+- Synchronisation automatique à l'ouverture (au plus toutes les 12 h, limite DSP2 de 4 accès/jour) ; consentement à renouveler tous les 90 jours (bouton *Reconnecter*).
+
 ## 📦 Application Desktop (Tauri)
 
 ```bash
@@ -209,6 +221,7 @@ Les paramètres sont modifiables directement depuis l'onglet **Paramètres** de 
 - **Mode de report (Rollover)** : *Lissé sur le cycle*, *Report direct*, ou *Épargne automatique*.
 - **Arrondi à l'euro supérieur (Round-Up)** : active ou désactive la micro-épargne.
 - **Modèles Ollama** : bascule à la volée entre vos modèles locaux installés.
+- **Fournisseur IA** : Ollama (local, par défaut) ou une API cloud compatible OpenAI — **OpenAI**, **Groq**, **Mistral AI** ou une URL personnalisée (OpenRouter, LM Studio…). Idéal pour les machines sans carte graphique. La clé API est stockée dans la base chiffrée et n'est jamais renvoyée par l'API ; HTTPS est obligatoire pour un serveur distant. ⚠️ En mode cloud, les libellés d'opérations, relevés et captures sont envoyés au fournisseur choisi. Si le fournisseur est indisponible, la classification bascule sur les heuristiques locales.
 
 ---
 

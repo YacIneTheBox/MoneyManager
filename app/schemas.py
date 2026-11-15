@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime
 from typing import List, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -219,6 +219,7 @@ class TransactionClassifyRequest(BaseModel):
         examples=["CB 06/10 BISTROT DES AMIS -55.00 EUR"],
     )
     transaction_date: Optional[date] = None
+    account_id: Optional[int] = Field(default=None, description="Compte débité (défaut : compte principal)")
 
 
 class TransactionClassifiedResponse(BaseModel):
@@ -256,6 +257,7 @@ class TransactionRead(BaseModel):
     amount: float
     category: str
     is_recurring: bool
+    account_id: Optional[int] = None
 
 
 class TransactionUpdate(BaseModel):
@@ -264,6 +266,7 @@ class TransactionUpdate(BaseModel):
     category: Optional[CategoryType] = None
     is_recurring: Optional[bool] = None
     date: Optional[date] = None
+    account_id: Optional[int] = None
 
     @field_validator("amount", mode="before")
     @classmethod
@@ -313,6 +316,7 @@ class IngestionPreviewResponse(BaseModel):
 class IngestionConfirmRequest(BaseModel):
     source_type: Literal["csv", "pdf", "image"] = "image"
     items: List[PreviewTransactionItem]
+    account_id: Optional[int] = None
 
 
 class BulkIngestionResponse(BaseModel):
@@ -367,6 +371,177 @@ class BudgetSettingsSchema(BaseModel):
     round_up_savings_enabled: bool = Field(default=True)
     preferred_llm_model: str = Field(default="qwen2.5:7b-instruct")
     preferred_vision_model: str = Field(default="gemma4:e2b")
+
+
+AccountType = Literal["checking", "savings", "livret_a", "ldds", "pel", "investment", "cash", "other"]
+
+
+class AccountCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=80, examples=["Livret A"])
+    type: AccountType = "checking"
+    institution: Optional[str] = Field(default=None, max_length=80)
+    balance: float = 0.0
+    currency: str = Field(default="EUR", min_length=3, max_length=3)
+    # None = automatique selon le type (comptes courants et espèces inclus)
+    include_in_budget: Optional[bool] = None
+    is_primary: bool = False
+
+
+class AccountUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    type: Optional[AccountType] = None
+    institution: Optional[str] = Field(default=None, max_length=80)
+    balance: Optional[float] = None
+    include_in_budget: Optional[bool] = None
+    is_primary: Optional[bool] = None
+    is_archived: Optional[bool] = None
+
+
+class AccountRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    type: AccountType
+    institution: Optional[str] = None
+    balance: float
+    currency: str
+    include_in_budget: bool
+    is_primary: bool
+    is_archived: bool
+    transaction_count: int = 0
+    bank_connection_id: Optional[int] = None
+    last_synced_at: Optional[datetime] = None
+
+
+class AccountTypeTotal(BaseModel):
+    type: AccountType
+    total: float
+    count: int
+
+
+class NetWorthSummary(BaseModel):
+    net_worth: float
+    budget_balance: float
+    savings_balance: float
+    by_type: List[AccountTypeTotal]
+    accounts: List[AccountRead]
+
+
+class AccountTransferCreate(BaseModel):
+    from_account_id: int
+    to_account_id: int
+    amount: float = Field(..., gt=0)
+    date: Optional[date] = None
+    label: Optional[str] = Field(default=None, max_length=120)
+
+
+class AccountTransferRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    date: date
+    from_account_id: int
+    to_account_id: int
+    amount: float
+    label: Optional[str] = None
+
+
+class BankConfigRead(BaseModel):
+    provider: str = "enablebanking"
+    configured: bool
+    app_id: Optional[str] = None
+    has_private_key: bool = False
+    redirect_url: str
+    default_redirect_url: str
+
+
+class BankConfigUpdate(BaseModel):
+    app_id: Optional[str] = Field(default=None, max_length=100)
+    # None = conserver ; "" = supprimer ; sinon = nouvelle clé PEM
+    private_key: Optional[str] = Field(default=None, max_length=10000)
+    redirect_url: Optional[str] = Field(default=None, max_length=300)
+
+
+class BankInstitution(BaseModel):
+    name: str
+    country: str
+    logo: Optional[str] = None
+    max_consent_days: Optional[int] = None
+
+
+class BankConnectRequest(BaseModel):
+    aspsp_name: str = Field(..., min_length=1, max_length=120)
+    country: str = Field(default="FR", min_length=2, max_length=2)
+    open_browser: bool = False
+
+
+class BankConnectResponse(BaseModel):
+    connection_id: int
+    auth_url: str
+    opened_in_browser: bool = False
+
+
+class BankConnectionRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    provider: str
+    aspsp_name: str
+    aspsp_country: str
+    status: str
+    valid_until: Optional[datetime] = None
+    created_at: datetime
+    last_sync_at: Optional[datetime] = None
+    last_error: Optional[str] = None
+    account_ids: List[int] = []
+
+
+class BankSyncResult(BaseModel):
+    connection_id: int
+    imported_count: int = 0
+    matched_count: int = 0
+    skipped_count: int = 0
+    accounts_updated: int = 0
+    error: Optional[str] = None
+
+
+AIProviderType = Literal["ollama", "openai", "groq", "mistral", "custom"]
+
+
+class AIProviderPreset(BaseModel):
+    id: AIProviderType
+    label: str
+    base_url: str
+    text_model: str
+    vision_model: str
+    is_local: bool
+
+
+class AIConfigRead(BaseModel):
+    provider: AIProviderType = "ollama"
+    api_base_url: Optional[str] = None
+    text_model: Optional[str] = None
+    vision_model: Optional[str] = None
+    has_api_key: bool = False
+    api_key_hint: Optional[str] = None
+    presets: List[AIProviderPreset] = []
+
+
+class AIConfigUpdate(BaseModel):
+    provider: AIProviderType = "ollama"
+    api_base_url: Optional[str] = Field(default=None, max_length=300)
+    text_model: Optional[str] = Field(default=None, max_length=200)
+    vision_model: Optional[str] = Field(default=None, max_length=200)
+    # None = conserver la clé existante ; "" = supprimer la clé ; sinon = nouvelle clé
+    api_key: Optional[str] = Field(default=None, max_length=500)
+
+
+class AITestResponse(BaseModel):
+    ok: bool
+    provider: str
+    model: str
+    detail: str
 
 
 class FixedBillCreate(BaseModel):

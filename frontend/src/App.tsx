@@ -8,6 +8,7 @@ import { SimulationsTab } from './components/simulations/SimulationsTab';
 import { CalendarTab } from './components/calendar/CalendarTab';
 import { SavingsTab } from './components/savings/SavingsTab';
 import { SettingsTab } from './components/settings/SettingsTab';
+import { AccountsTab } from './components/accounts/AccountsTab';
 import { Toast } from './components/common/Toast';
 import { VaultLockModal } from './components/auth/VaultLockModal';
 
@@ -32,6 +33,7 @@ export const AppContent: React.FC = () => {
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
         {activeTab === 'dashboard' && <DashboardTab onNavigateToTab={setActiveTab} />}
         {activeTab === 'transactions' && <TransactionsTab />}
+        {activeTab === 'accounts' && <AccountsTab />}
         {activeTab === 'simulations' && <SimulationsTab />}
         {activeTab === 'calendar' && <CalendarTab />}
         {activeTab === 'savings' && <SavingsTab />}

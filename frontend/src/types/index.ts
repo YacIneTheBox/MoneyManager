@@ -35,6 +35,43 @@ export interface BudgetSettings {
   preferred_vision_model: string;
 }
 
+export type AIProvider = 'ollama' | 'openai' | 'groq' | 'mistral' | 'custom';
+
+export interface AIProviderPreset {
+  id: AIProvider;
+  label: string;
+  base_url: string;
+  text_model: string;
+  vision_model: string;
+  is_local: boolean;
+}
+
+export interface AIConfig {
+  provider: AIProvider;
+  api_base_url: string | null;
+  text_model: string | null;
+  vision_model: string | null;
+  has_api_key: boolean;
+  api_key_hint: string | null;
+  presets: AIProviderPreset[];
+}
+
+export interface AIConfigUpdate {
+  provider: AIProvider;
+  api_base_url?: string | null;
+  text_model?: string | null;
+  vision_model?: string | null;
+  /** undefined = conserver la clé, '' = la supprimer */
+  api_key?: string;
+}
+
+export interface AITestResponse {
+  ok: boolean;
+  provider: string;
+  model: string;
+  detail: string;
+}
+
 export interface BudgetCalculationRequest {
   monthly_income: number;
   savings_target_percent: number;
@@ -77,6 +114,113 @@ export interface Transaction {
   amount: number;
   category: CategoryType;
   is_recurring: boolean;
+  account_id: number | null;
+}
+
+export type AccountType =
+  | 'checking'
+  | 'savings'
+  | 'livret_a'
+  | 'ldds'
+  | 'pel'
+  | 'investment'
+  | 'cash'
+  | 'other';
+
+export const ACCOUNT_TYPE_LABELS: Record<AccountType, string> = {
+  checking: 'Compte courant',
+  savings: 'Épargne',
+  livret_a: 'Livret A',
+  ldds: 'LDDS',
+  pel: 'PEL / CEL',
+  investment: 'Investissement (PEA, AV…)',
+  cash: 'Espèces',
+  other: 'Autre',
+};
+
+export interface Account {
+  id: number;
+  name: string;
+  type: AccountType;
+  institution: string | null;
+  balance: number;
+  currency: string;
+  include_in_budget: boolean;
+  is_primary: boolean;
+  is_archived: boolean;
+  transaction_count: number;
+  bank_connection_id: number | null;
+  last_synced_at: string | null;
+}
+
+export interface BankConfig {
+  provider: string;
+  configured: boolean;
+  app_id: string | null;
+  has_private_key: boolean;
+  redirect_url: string;
+  default_redirect_url: string;
+}
+
+export interface BankInstitution {
+  name: string;
+  country: string;
+  logo: string | null;
+  max_consent_days: number | null;
+}
+
+export type BankConnectionStatus = 'pending' | 'active' | 'expired' | 'error' | 'revoked';
+
+export interface BankConnection {
+  id: number;
+  provider: string;
+  aspsp_name: string;
+  aspsp_country: string;
+  status: BankConnectionStatus;
+  valid_until: string | null;
+  created_at: string;
+  last_sync_at: string | null;
+  last_error: string | null;
+  account_ids: number[];
+}
+
+export interface BankSyncResult {
+  connection_id: number;
+  imported_count: number;
+  matched_count: number;
+  skipped_count: number;
+  accounts_updated: number;
+  error: string | null;
+}
+
+export interface AccountCreate {
+  name: string;
+  type: AccountType;
+  institution?: string | null;
+  balance?: number;
+  include_in_budget?: boolean | null;
+  is_primary?: boolean;
+}
+
+export type AccountUpdate = Partial<
+  Omit<Account, 'id' | 'currency' | 'transaction_count' | 'bank_connection_id' | 'last_synced_at'>
+>;
+
+export interface NetWorthSummary {
+  net_worth: number;
+  budget_balance: number;
+  savings_balance: number;
+  by_type: { type: AccountType; total: number; count: number }[];
+  accounts: Account[];
+}
+
+export interface AccountTransfer {
+  id: number;
+  date: string;
+  from_account_id: number;
+  to_account_id: number;
+  amount: number;
+  label: string | null;
 }
 
 export interface TransactionClassifiedResponse {

@@ -18,7 +18,11 @@ import {
 } from 'lucide-react';
 
 export const TransactionsTab: React.FC = () => {
-  const { transactions, refreshAll, syncBudget, showNotification } = useBudget();
+  const { transactions, refreshAll, syncBudget, showNotification, accounts } = useBudget();
+  const multiAccount = accounts.length > 1;
+  const primaryId = accounts.find((a) => a.is_primary)?.id ?? null;
+  const accountLabel = (id: number | null) =>
+    accounts.find((a) => a.id === (id ?? primaryId))?.name ?? '—';
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [previewData, setPreviewData] = useState<IngestionPreviewResponse | null>(null);
@@ -28,6 +32,7 @@ export const TransactionsTab: React.FC = () => {
   // Filtres & Recherche
   const [searchTerm, setSearchTerm] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
+  const [accountFilter, setAccountFilter] = useState<string>('all');
   const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>('desc');
 
   // Édition en ligne
@@ -35,6 +40,7 @@ export const TransactionsTab: React.FC = () => {
   const [editMerchant, setEditMerchant] = useState('');
   const [editAmount, setEditAmount] = useState('');
   const [editCategory, setEditCategory] = useState<CategoryType>('Other');
+  const [editAccountId, setEditAccountId] = useState<number | null>(null);
 
   const handleFileUpload = async (file: File) => {
     try {
@@ -61,6 +67,7 @@ export const TransactionsTab: React.FC = () => {
     setEditMerchant(tx.clean_merchant);
     setEditAmount(tx.amount.toString());
     setEditCategory(tx.category);
+    setEditAccountId(tx.account_id ?? primaryId);
   };
 
   const cancelEdit = () => {
@@ -79,6 +86,7 @@ export const TransactionsTab: React.FC = () => {
         clean_merchant: editMerchant.trim(),
         amount: parsedAmount,
         category: editCategory,
+        ...(editAccountId !== null ? { account_id: editAccountId } : {}),
       });
       showNotification('Transaction mise à jour', 'success');
       setEditingId(null);
@@ -108,7 +116,9 @@ export const TransactionsTab: React.FC = () => {
         tx.clean_merchant.toLowerCase().includes(searchTerm.toLowerCase()) ||
         tx.raw_text.toLowerCase().includes(searchTerm.toLowerCase());
       const matchCat = categoryFilter === 'all' || tx.category === categoryFilter;
-      return matchSearch && matchCat;
+      const matchAccount =
+        accountFilter === 'all' || String(tx.account_id ?? primaryId) === accountFilter;
+      return matchSearch && matchCat && matchAccount;
     })
     .sort((a, b) => {
       if (sortOrder === 'desc') {
@@ -177,6 +187,21 @@ export const TransactionsTab: React.FC = () => {
             ))}
           </select>
 
+          {multiAccount && (
+            <select
+              value={accountFilter}
+              onChange={(e) => setAccountFilter(e.target.value)}
+              className="bg-obsidian-950 border border-obsidian-750 rounded-xl px-3 py-2 text-xs text-slate-300 outline-none focus:border-gold-400"
+            >
+              <option value="all">Tous comptes</option>
+              {accounts.map((a) => (
+                <option key={a.id} value={String(a.id)}>
+                  {a.name}
+                </option>
+              ))}
+            </select>
+          )}
+
           <button
             onClick={() => setSortOrder(sortOrder === 'desc' ? 'asc' : 'desc')}
             title="Inverser le tri"
@@ -230,16 +255,36 @@ export const TransactionsTab: React.FC = () => {
 
                     <td className="py-3 px-4">
                       {isEditing ? (
-                        <input
-                          type="text"
-                          value={editMerchant}
-                          onChange={(e) => setEditMerchant(e.target.value)}
-                          className="bg-obsidian-950 border border-gold-400 rounded px-2 py-1 text-xs text-white"
-                        />
+                        <div className="flex flex-col gap-1">
+                          <input
+                            type="text"
+                            value={editMerchant}
+                            onChange={(e) => setEditMerchant(e.target.value)}
+                            className="bg-obsidian-950 border border-gold-400 rounded px-2 py-1 text-xs text-white"
+                          />
+                          {multiAccount && (
+                            <select
+                              value={editAccountId ?? ''}
+                              onChange={(e) => setEditAccountId(Number(e.target.value))}
+                              className="bg-obsidian-950 border border-obsidian-750 rounded px-2 py-1 text-[11px] text-slate-300"
+                            >
+                              {accounts.map((a) => (
+                                <option key={a.id} value={a.id}>
+                                  {a.name}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        </div>
                       ) : (
-                        <span className="font-semibold text-slate-200">
-                          {tx.clean_merchant}
-                        </span>
+                        <>
+                          <span className="font-semibold text-slate-200">{tx.clean_merchant}</span>
+                          {multiAccount && (
+                            <span className="block text-[10px] text-slate-500 font-mono">
+                              {accountLabel(tx.account_id)}
+                            </span>
+                          )}
+                        </>
                       )}
                     </td>
 

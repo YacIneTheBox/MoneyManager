@@ -1,19 +1,43 @@
 import asyncio
 import calendar
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
+import secrets
+import webbrowser
+
+import httpx
 import math
+from contextlib import asynccontextmanager
 from typing import List, Optional
+from urllib.parse import urlparse
 import uuid
 
-from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi import BackgroundTasks, Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from sqlalchemy import extract, func
 from sqlalchemy.orm import Session
 
 from app import models
-from app.database import BASE_DIR, get_db, run_database_migrations
+from app.database import BASE_DIR, SessionLocal, get_db, run_database_migrations
 from app.schemas import (
+    AccountCreate,
+    AccountRead,
+    AccountTransferCreate,
+    AccountTransferRead,
+    AccountTypeTotal,
+    AccountUpdate,
+    BankConfigRead,
+    BankConfigUpdate,
+    BankConnectionRead,
+    BankConnectRequest,
+    BankConnectResponse,
+    BankInstitution,
+    BankSyncResult,
+    NetWorthSummary,
+    AIConfigRead,
+    AIConfigUpdate,
+    AIProviderPreset,
+    AITestResponse,
     BalancePredictionRequest,
     BalancePredictionResponse,
     BudgetCalculationRequest,
@@ -56,6 +80,8 @@ from app.services.auth_service import (
     vault_sessions,
     verify_vault_password,
 )
+from app.services import bank_sync
+from app.services.bank_sync import BankProviderError
 from app.services.calculator import BudgetEngine
 from app.services.calendar_service import CalendarService
 from app.services.ingestion_service import (
@@ -65,6 +91,8 @@ from app.services.ingestion_service import (
     match_saved_merchant_rule,
 )
 from app.services.llm_client import (
+    CLOUD_PROVIDER_PRESETS,
+    LLMProviderError,
     LLMService,
     clean_merchant_heuristically,
     extract_amount_from_text,
@@ -80,6 +108,9 @@ PUBLIC_VAULT_PATHS = {
     "/auth/status",
     "/auth/unlock",
     "/auth/setup",
+    # Retour de la banque dans le navigateur système (sans jeton de session) : protégé par le
+    # paramètre "state" aléatoire à usage unique
+    "/bank/callback",
     "/docs",
     "/openapi.json",
     "/redoc",
@@ -127,10 +158,22 @@ ALLOWED_ORIGINS = [
     "https://tauri.localhost",
 ]
 
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # Applique au démarrage le fournisseur IA enregistré (Ollama local ou cloud)
+    db = SessionLocal()
+    try:
+        _apply_ai_config(_get_or_create_settings(db))
+    finally:
+        db.close()
+    yield
+
+
 app = FastAPI(
     title="Local Dynamic Budgeting Engine",
-    version="0.7.0",
+    version="0.8.0",
     dependencies=[Depends(verify_vault_access)],
+    lifespan=lifespan,
 )
 
 app.add_middleware(
@@ -148,7 +191,7 @@ CONTENT_SECURITY_POLICY = (
     "script-src 'self'; "
     "connect-src 'self' http://localhost:8000 http://127.0.0.1:8000 "
     "http://localhost:5173 http://127.0.0.1:5173 ws://localhost:5173; "
-    "img-src 'self' data: blob:; "
+    "img-src 'self' data: blob: https://enablebanking.com https://*.enablebanking.com; "
     "font-src 'self' https://fonts.gstatic.com data:; "
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
     "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none';"
@@ -359,7 +402,11 @@ def get_settings(db: Session = Depends(get_db)):
 @app.put("/settings", response_model=BudgetSettingsSchema)
 def update_settings(payload: BudgetSettingsSchema, db: Session = Depends(get_db)):
     row = _get_or_create_settings(db)
-    row.current_bank_balance = round(float(payload.current_bank_balance), 2)
+    # Le solde saisi est le solde budgétaire total : l'écart est appliqué au compte principal
+    requested_balance = round(float(payload.current_bank_balance), 2)
+    budget_balance = _sync_budget_balance(db)
+    if abs(requested_balance - budget_balance) >= 0.005:
+        _apply_balance_delta(db, _ensure_primary_account(db), requested_balance - budget_balance)
     row.monthly_income = payload.monthly_income
     row.savings_target_percent = payload.savings_target_percent
     row.fixed_bills = payload.fixed_bills
@@ -380,6 +427,833 @@ def update_settings(payload: BudgetSettingsSchema, db: Session = Depends(get_db)
         round_up_savings_enabled=bool(row.round_up_savings_enabled),
         preferred_llm_model=row.preferred_llm_model,
         preferred_vision_model=row.preferred_vision_model,
+    )
+
+
+# ============================================================================
+# COMPTES MULTIPLES & PATRIMOINE
+# ============================================================================
+# Les comptes sont la source de vérité des soldes. BudgetSettings.current_bank_balance
+# reste un miroir (somme des comptes inclus dans le budget) lu par le moteur budgétaire.
+
+
+def _ensure_primary_account(db: Session) -> models.Account:
+    """Garantit l'existence d'un compte principal actif et le retourne."""
+    primary = (
+        db.query(models.Account)
+        .filter(models.Account.is_primary.is_(True), models.Account.is_archived.is_(False))
+        .first()
+    )
+    if primary:
+        return primary
+    candidate = (
+        db.query(models.Account)
+        .filter(models.Account.is_archived.is_(False))
+        .order_by(models.Account.include_in_budget.desc(), models.Account.id.asc())
+        .first()
+    )
+    if candidate is None:
+        settings_row = _get_or_create_settings(db)
+        candidate = models.Account(
+            name="Compte courant",
+            type="checking",
+            balance=round(float(settings_row.current_bank_balance or 0.0), 2),
+            include_in_budget=True,
+            is_primary=True,
+        )
+        db.add(candidate)
+    db.query(models.Account).update({models.Account.is_primary: False})
+    candidate.is_primary = True
+    db.commit()
+    db.refresh(candidate)
+    return candidate
+
+
+def _sync_budget_balance(db: Session) -> float:
+    """Recalcule le miroir du solde budgétaire (somme des comptes inclus au budget)."""
+    total = (
+        db.query(func.sum(models.Account.balance))
+        .filter(models.Account.include_in_budget.is_(True), models.Account.is_archived.is_(False))
+        .scalar()
+    )
+    settings_row = _get_or_create_settings(db)
+    settings_row.current_bank_balance = round(float(total or 0.0), 2)
+    return settings_row.current_bank_balance
+
+
+def _resolve_account(db: Session, account_id: Optional[int], for_write: bool = True) -> models.Account:
+    """Compte ciblé par une opération ; None => compte principal."""
+    if account_id is None:
+        return _ensure_primary_account(db)
+    account = db.query(models.Account).filter(models.Account.id == account_id).first()
+    if not account:
+        raise HTTPException(status_code=404, detail=f"Compte {account_id} introuvable")
+    if for_write and account.is_archived:
+        raise HTTPException(status_code=400, detail=f"Le compte « {account.name} » est archivé.")
+    return account
+
+
+def _apply_balance_delta(db: Session, account: models.Account, delta: float) -> float:
+    """Applique un mouvement sur un compte et met à jour le miroir budgétaire (sans commit)."""
+    account.balance = round(float(account.balance) + float(delta), 2)
+    db.flush()
+    return _sync_budget_balance(db)
+
+
+def _account_read(db: Session, account: models.Account) -> AccountRead:
+    count = (
+        db.query(func.count(models.Transaction.id))
+        .filter(models.Transaction.account_id == account.id)
+        .scalar()
+        or 0
+    )
+    data = AccountRead.model_validate(account)
+    data.transaction_count = int(count)
+    return data
+
+
+def _set_primary(db: Session, account: models.Account) -> None:
+    db.query(models.Account).filter(models.Account.id != account.id).update(
+        {models.Account.is_primary: False}
+    )
+    account.is_primary = True
+
+
+@app.get("/accounts", response_model=List[AccountRead])
+def list_accounts(include_archived: bool = Query(default=False), db: Session = Depends(get_db)):
+    _ensure_primary_account(db)
+    query = db.query(models.Account)
+    if not include_archived:
+        query = query.filter(models.Account.is_archived.is_(False))
+    rows = query.order_by(models.Account.is_primary.desc(), models.Account.id.asc()).all()
+    return [_account_read(db, a) for a in rows]
+
+
+@app.post("/accounts", response_model=AccountRead)
+def create_account(payload: AccountCreate, db: Session = Depends(get_db)):
+    _ensure_primary_account(db)
+    include = (
+        payload.include_in_budget
+        if payload.include_in_budget is not None
+        else payload.type in models.BUDGET_ACCOUNT_TYPES
+    )
+    account = models.Account(
+        name=payload.name.strip(),
+        type=payload.type,
+        institution=(payload.institution or "").strip() or None,
+        balance=round(float(payload.balance), 2),
+        currency=payload.currency.upper(),
+        include_in_budget=include,
+        is_primary=False,
+    )
+    db.add(account)
+    db.flush()
+    if payload.is_primary:
+        _set_primary(db, account)
+    _sync_budget_balance(db)
+    db.commit()
+    db.refresh(account)
+    return _account_read(db, account)
+
+
+@app.patch("/accounts/{account_id}", response_model=AccountRead)
+def update_account(account_id: int, payload: AccountUpdate, db: Session = Depends(get_db)):
+    account = _resolve_account(db, account_id, for_write=False)
+    if payload.name is not None:
+        account.name = payload.name.strip()
+    if payload.type is not None:
+        account.type = payload.type
+    if payload.institution is not None:
+        account.institution = payload.institution.strip() or None
+    if payload.balance is not None:
+        account.balance = round(float(payload.balance), 2)
+    if payload.include_in_budget is not None:
+        account.include_in_budget = payload.include_in_budget
+    if payload.is_archived is not None:
+        if payload.is_archived and account.is_primary:
+            raise HTTPException(
+                status_code=400,
+                detail="Impossible d'archiver le compte principal : désignez d'abord un autre compte principal.",
+            )
+        account.is_archived = payload.is_archived
+    if payload.is_primary:
+        if account.is_archived:
+            raise HTTPException(status_code=400, detail="Un compte archivé ne peut pas être principal.")
+        _set_primary(db, account)
+    elif payload.is_primary is False and account.is_primary:
+        raise HTTPException(
+            status_code=400, detail="Désignez un autre compte comme principal plutôt que de retirer ce statut."
+        )
+    db.flush()
+    _sync_budget_balance(db)
+    db.commit()
+    db.refresh(account)
+    return _account_read(db, account)
+
+
+@app.delete("/accounts/{account_id}")
+def delete_account(account_id: int, db: Session = Depends(get_db)):
+    account = _resolve_account(db, account_id, for_write=False)
+    if account.is_primary:
+        raise HTTPException(status_code=400, detail="Impossible de supprimer le compte principal.")
+    has_tx = db.query(models.Transaction.id).filter(models.Transaction.account_id == account.id).first()
+    has_transfer = (
+        db.query(models.AccountTransfer.id)
+        .filter(
+            (models.AccountTransfer.from_account_id == account.id)
+            | (models.AccountTransfer.to_account_id == account.id)
+        )
+        .first()
+    )
+    if has_tx or has_transfer:
+        # Historique conservé : archivage plutôt que suppression
+        account.is_archived = True
+        status = "archived"
+    else:
+        db.delete(account)
+        status = "deleted"
+    db.flush()
+    _sync_budget_balance(db)
+    db.commit()
+    return {"status": status, "id": account_id}
+
+
+@app.get("/accounts/summary", response_model=NetWorthSummary)
+def get_net_worth_summary(db: Session = Depends(get_db)):
+    _ensure_primary_account(db)
+    accounts = (
+        db.query(models.Account)
+        .filter(models.Account.is_archived.is_(False))
+        .order_by(models.Account.is_primary.desc(), models.Account.id.asc())
+        .all()
+    )
+    by_type: dict = {}
+    for a in accounts:
+        entry = by_type.setdefault(a.type, {"total": 0.0, "count": 0})
+        entry["total"] += float(a.balance)
+        entry["count"] += 1
+    budget_balance = sum(float(a.balance) for a in accounts if a.include_in_budget)
+    net_worth = sum(float(a.balance) for a in accounts)
+    return NetWorthSummary(
+        net_worth=round(net_worth, 2),
+        budget_balance=round(budget_balance, 2),
+        savings_balance=round(net_worth - budget_balance, 2),
+        by_type=[
+            AccountTypeTotal(type=t, total=round(v["total"], 2), count=v["count"])
+            for t, v in sorted(by_type.items(), key=lambda kv: -kv[1]["total"])
+        ],
+        accounts=[_account_read(db, a) for a in accounts],
+    )
+
+
+@app.get("/accounts/transfers", response_model=List[AccountTransferRead])
+def list_account_transfers(
+    account_id: Optional[int] = Query(default=None), db: Session = Depends(get_db)
+):
+    query = db.query(models.AccountTransfer)
+    if account_id is not None:
+        query = query.filter(
+            (models.AccountTransfer.from_account_id == account_id)
+            | (models.AccountTransfer.to_account_id == account_id)
+        )
+    return query.order_by(models.AccountTransfer.date.desc(), models.AccountTransfer.id.desc()).all()
+
+
+@app.post("/accounts/transfers", response_model=AccountTransferRead)
+def create_account_transfer(payload: AccountTransferCreate, db: Session = Depends(get_db)):
+    if payload.from_account_id == payload.to_account_id:
+        raise HTTPException(status_code=400, detail="Les comptes source et destination doivent être différents.")
+    source = _resolve_account(db, payload.from_account_id)
+    target = _resolve_account(db, payload.to_account_id)
+    amount = round(float(payload.amount), 2)
+    transfer = models.AccountTransfer(
+        date=payload.date or date.today(),
+        from_account_id=source.id,
+        to_account_id=target.id,
+        amount=amount,
+        label=(payload.label or "").strip() or None,
+    )
+    db.add(transfer)
+    _apply_balance_delta(db, source, -amount)
+    _apply_balance_delta(db, target, amount)
+    db.commit()
+    db.refresh(transfer)
+    return transfer
+
+
+@app.delete("/accounts/transfers/{transfer_id}")
+def delete_account_transfer(transfer_id: int, db: Session = Depends(get_db)):
+    transfer = db.query(models.AccountTransfer).filter(models.AccountTransfer.id == transfer_id).first()
+    if not transfer:
+        raise HTTPException(status_code=404, detail="Virement introuvable")
+    source = _resolve_account(db, transfer.from_account_id, for_write=False)
+    target = _resolve_account(db, transfer.to_account_id, for_write=False)
+    _apply_balance_delta(db, source, float(transfer.amount))
+    _apply_balance_delta(db, target, -float(transfer.amount))
+    db.delete(transfer)
+    db.commit()
+    return {"status": "deleted", "id": transfer_id}
+
+
+# ============================================================================
+# SYNCHRONISATION BANCAIRE OPEN BANKING (DSP2 — ENABLE BANKING)
+# ============================================================================
+
+DEFAULT_BANK_REDIRECT_URL = "http://127.0.0.1:8000/bank/callback"
+
+
+def _make_bank_client(row: models.BudgetSettings) -> bank_sync.EnableBankingClient:
+    """Fabrique du client bancaire (remplaçable dans les tests)."""
+    return bank_sync.EnableBankingClient(row.bank_app_id or "", row.bank_private_key or "")
+
+
+def _bank_config_response(row: models.BudgetSettings) -> BankConfigRead:
+    return BankConfigRead(
+        configured=bool(row.bank_app_id and row.bank_private_key),
+        app_id=row.bank_app_id,
+        has_private_key=bool(row.bank_private_key),
+        redirect_url=row.bank_redirect_url or DEFAULT_BANK_REDIRECT_URL,
+        default_redirect_url=DEFAULT_BANK_REDIRECT_URL,
+    )
+
+
+def _connection_read(db: Session, conn: models.BankConnection) -> BankConnectionRead:
+    data = BankConnectionRead.model_validate(conn)
+    data.account_ids = [
+        a.id
+        for a in db.query(models.Account.id)
+        .filter(models.Account.bank_connection_id == conn.id, models.Account.is_archived.is_(False))
+        .all()
+    ]
+    return data
+
+
+def _as_utc(value: Optional[datetime]) -> Optional[datetime]:
+    if value is None:
+        return None
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def _get_connection(db: Session, connection_id: int) -> models.BankConnection:
+    conn = db.query(models.BankConnection).filter(models.BankConnection.id == connection_id).first()
+    if not conn:
+        raise HTTPException(status_code=404, detail="Connexion bancaire introuvable")
+    return conn
+
+
+@app.get("/bank/config", response_model=BankConfigRead)
+def get_bank_config(db: Session = Depends(get_db)):
+    return _bank_config_response(_get_or_create_settings(db))
+
+
+@app.put("/bank/config", response_model=BankConfigRead)
+def update_bank_config(payload: BankConfigUpdate, db: Session = Depends(get_db)):
+    row = _get_or_create_settings(db)
+    if payload.app_id is not None:
+        row.bank_app_id = payload.app_id.strip() or None
+    if payload.private_key is not None:
+        key = payload.private_key.strip()
+        if key and "PRIVATE KEY" not in key:
+            raise HTTPException(status_code=422, detail="La clé privée doit être au format PEM (-----BEGIN PRIVATE KEY-----).")
+        row.bank_private_key = key or None
+    if payload.redirect_url is not None:
+        url = payload.redirect_url.strip()
+        row.bank_redirect_url = _validate_api_base_url(url) if url else None
+    db.commit()
+    db.refresh(row)
+    return _bank_config_response(row)
+
+
+@app.get("/bank/institutions", response_model=List[BankInstitution])
+async def list_bank_institutions(country: str = Query(default="FR", min_length=2, max_length=2), db: Session = Depends(get_db)):
+    try:
+        client = _make_bank_client(_get_or_create_settings(db))
+        return await client.list_institutions(country)
+    except BankProviderError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except httpx.HTTPError as e:
+        raise HTTPException(status_code=502, detail=f"Enable Banking injoignable : {type(e).__name__}")
+
+
+@app.get("/bank/connections", response_model=List[BankConnectionRead])
+def list_bank_connections(db: Session = Depends(get_db)):
+    now = datetime.now(timezone.utc)
+    rows = (
+        db.query(models.BankConnection)
+        .filter(models.BankConnection.status != "revoked")
+        .order_by(models.BankConnection.id.desc())
+        .all()
+    )
+    changed = False
+    for conn in rows:
+        if conn.status == "active" and conn.valid_until and _as_utc(conn.valid_until) < now:
+            conn.status = "expired"
+            changed = True
+    if changed:
+        db.commit()
+    return [_connection_read(db, c) for c in rows]
+
+
+@app.post("/bank/connections", response_model=BankConnectResponse)
+async def start_bank_connection(payload: BankConnectRequest, db: Session = Depends(get_db)):
+    row = _get_or_create_settings(db)
+    state = secrets.token_urlsafe(32)
+    conn = models.BankConnection(
+        provider="enablebanking",
+        aspsp_name=payload.aspsp_name.strip(),
+        aspsp_country=payload.country.upper(),
+        state=state,
+        status="pending",
+    )
+    try:
+        client = _make_bank_client(row)
+        auth = await client.start_authorization(
+            aspsp_name=conn.aspsp_name,
+            country=conn.aspsp_country,
+            redirect_url=row.bank_redirect_url or DEFAULT_BANK_REDIRECT_URL,
+            state=state,
+            valid_until=bank_sync.consent_expiry(),
+        )
+    except BankProviderError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except httpx.HTTPError as e:
+        raise HTTPException(status_code=502, detail=f"Enable Banking injoignable : {type(e).__name__}")
+    auth_url = auth.get("url")
+    if not auth_url or not str(auth_url).startswith("https://"):
+        raise HTTPException(status_code=502, detail="URL d'autorisation bancaire invalide.")
+    db.add(conn)
+    db.commit()
+    db.refresh(conn)
+
+    opened = False
+    if payload.open_browser:
+        # Ouvre la page de la banque dans le navigateur système (fonctionne aussi depuis l'app Tauri)
+        try:
+            opened = bool(webbrowser.open(auth_url, new=2))
+        except Exception:
+            opened = False
+    return BankConnectResponse(connection_id=conn.id, auth_url=auth_url, opened_in_browser=opened)
+
+
+def _callback_page(title: str, message: str, ok: bool) -> HTMLResponse:
+    from html import escape
+
+    color = "#34d399" if ok else "#fb7185"
+    body = f"""<!doctype html><html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Aura Money</title>
+<style>body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
+background:#0b0d12;color:#e2e8f0;font-family:system-ui,sans-serif}}main{{max-width:28rem;padding:2rem;
+border:1px solid #1e2430;border-radius:1rem;background:#11151d;text-align:center}}
+h1{{color:{color};font-size:1.25rem}}p{{color:#94a3b8;line-height:1.5}}</style></head>
+<body><main><h1>{escape(title)}</h1><p>{escape(message)}</p></main></body></html>"""
+    return HTMLResponse(content=body, status_code=200 if ok else 400)
+
+
+@app.get("/bank/callback", include_in_schema=False)
+async def bank_callback(
+    background_tasks: BackgroundTasks,
+    state: Optional[str] = Query(default=None),
+    code: Optional[str] = Query(default=None),
+    error: Optional[str] = Query(default=None),
+    error_description: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    if not state:
+        return _callback_page("Lien invalide", "Paramètre de sécurité manquant.", ok=False)
+    conn = (
+        db.query(models.BankConnection)
+        .filter(models.BankConnection.state == state, models.BankConnection.status == "pending")
+        .first()
+    )
+    if not conn:
+        return _callback_page("Lien expiré", "Cette autorisation a déjà été utilisée ou n'existe pas.", ok=False)
+    conn.state = None  # usage unique
+    if error or not code:
+        conn.status = "error"
+        conn.last_error = (error_description or error or "Autorisation refusée")[:300]
+        db.commit()
+        return _callback_page("Connexion annulée", "La banque n'a pas autorisé l'accès. Vous pouvez réessayer depuis Aura Money.", ok=False)
+
+    try:
+        session = await _make_bank_client(_get_or_create_settings(db)).create_session(code)
+    except (BankProviderError, httpx.HTTPError) as e:
+        conn.status = "error"
+        conn.last_error = str(e)[:300]
+        db.commit()
+        return _callback_page("Échec de la connexion", str(e), ok=False)
+
+    conn.session_id = session.get("session_id")
+    valid_until = (session.get("access") or {}).get("valid_until")
+    try:
+        conn.valid_until = datetime.fromisoformat(str(valid_until).replace("Z", "+00:00")) if valid_until else None
+    except ValueError:
+        conn.valid_until = None
+    conn.status = "active"
+    conn.last_error = None
+    _ensure_primary_account(db)  # le compte manuel existant reste le compte principal
+
+    for raw_acc in session.get("accounts", []):
+        info = bank_sync.describe_bank_account(raw_acc)
+        if not info["uid"]:
+            continue
+        account = db.query(models.Account).filter(models.Account.external_id == info["uid"]).first()
+        if account is None:
+            account = models.Account(
+                name=info["name"],
+                type=info["type"],
+                institution=conn.aspsp_name,
+                balance=0.0,
+                currency=info["currency"],
+                include_in_budget=info["type"] in models.BUDGET_ACCOUNT_TYPES,
+                external_id=info["uid"],
+            )
+            db.add(account)
+        account.bank_connection_id = conn.id
+        account.is_archived = False
+    db.commit()
+
+    background_tasks.add_task(_background_bank_sync, conn.id)
+    return _callback_page(
+        "Banque connectée",
+        f"{conn.aspsp_name} est reliée à Aura Money. La synchronisation démarre : vous pouvez fermer cet onglet et revenir dans l'application.",
+        ok=True,
+    )
+
+
+async def _sync_bank_connection(db: Session, conn: models.BankConnection) -> BankSyncResult:
+    result = BankSyncResult(connection_id=conn.id)
+    now = datetime.now(timezone.utc)
+    if conn.status == "active" and conn.valid_until and _as_utc(conn.valid_until) < now:
+        conn.status = "expired"
+        db.commit()
+    if conn.status != "active":
+        raise BankProviderError(
+            "Consentement bancaire expiré : reconnectez la banque." if conn.status == "expired"
+            else "Cette connexion bancaire n'est pas active."
+        )
+
+    settings_row = _get_or_create_settings(db)
+    client = _make_bank_client(settings_row)
+    accounts = (
+        db.query(models.Account)
+        .filter(models.Account.bank_connection_id == conn.id, models.Account.is_archived.is_(False))
+        .all()
+    )
+    today = date.today()
+
+    # Phase 1 — appels réseau uniquement : une erreur bancaire n'écrit rien en base
+    fetched = []
+    for account in accounts:
+        if not account.external_id:
+            continue
+        since = (
+            _as_utc(account.last_synced_at).date() - timedelta(days=7)
+            if account.last_synced_at
+            else today - timedelta(days=bank_sync.INITIAL_HISTORY_DAYS)
+        )
+        raw_txs = await client.get_transactions(account.external_id, since)
+        balance = bank_sync.pick_balance(await client.get_balances(account.external_id))
+        fetched.append((account, raw_txs, balance))
+
+    # Phase 2 — application des changements
+    for account, raw_txs, balance in fetched:
+        known = {
+            r[0]
+            for r in db.query(models.Transaction.external_id)
+            .filter(models.Transaction.external_id.isnot(None))
+            .all()
+        }
+        for raw in raw_txs:
+            item = bank_sync.normalize_transaction(raw)
+            if not item or item["external_id"] in known:
+                continue
+            known.add(item["external_id"])
+            if item["amount"] <= 0:
+                result.skipped_count += 1  # entrée d'argent : le solde bancaire en tient compte
+                continue
+
+            previews = await ingestion_service.prepare_preview_items(
+                raw_items=[{
+                    "raw_text": item["raw_text"],
+                    "clean_merchant": item["counterparty"],
+                    "amount": item["amount"],
+                    "date": item["date"],
+                }],
+                db=db,
+                ref_date=today,
+                llm_model=settings_row.preferred_llm_model,
+            )
+            if not previews:
+                result.skipped_count += 1
+                continue
+            preview = previews[0]
+
+            if preview.is_duplicate:
+                # Déjà saisie manuellement (même date, montant, commerçant) : on la relie à la banque
+                existing = (
+                    db.query(models.Transaction)
+                    .filter(
+                        models.Transaction.date == preview.date,
+                        models.Transaction.amount == preview.amount,
+                        models.Transaction.external_id.is_(None),
+                    )
+                    .all()
+                )
+                match = next(
+                    (t for t in existing if (t.clean_merchant or "").strip().lower() == preview.clean_merchant.strip().lower()),
+                    existing[0] if existing else None,
+                )
+                if match:
+                    match.external_id = item["external_id"]
+                    match.account_id = account.id
+                    result.matched_count += 1
+                else:
+                    result.skipped_count += 1
+                continue
+
+            db.add(models.Transaction(
+                date=preview.date,
+                raw_text=preview.raw_text,
+                clean_merchant=preview.clean_merchant,
+                amount=preview.amount,
+                category=preview.category,
+                is_recurring=preview.is_recurring,
+                account_id=account.id,
+                external_id=item["external_id"],
+            ))
+            result.imported_count += 1
+
+        # Le solde communiqué par la banque fait foi
+        if balance is not None:
+            account.balance = balance
+        account.last_synced_at = now
+        result.accounts_updated += 1
+
+    conn.last_sync_at = now
+    conn.last_error = None
+    db.flush()
+    _sync_budget_balance(db)
+    db.commit()
+    return result
+
+
+async def _background_bank_sync(connection_id: int) -> None:
+    db = SessionLocal()
+    try:
+        conn = db.query(models.BankConnection).filter(models.BankConnection.id == connection_id).first()
+        if conn:
+            try:
+                await _sync_bank_connection(db, conn)
+            except Exception as e:
+                db.rollback()
+                conn.last_error = str(e)[:300]
+                db.commit()
+    finally:
+        db.close()
+
+
+@app.post("/bank/connections/{connection_id}/sync", response_model=BankSyncResult)
+async def sync_bank_connection(connection_id: int, db: Session = Depends(get_db)):
+    conn = _get_connection(db, connection_id)
+    try:
+        return await _sync_bank_connection(db, conn)
+    except (BankProviderError, httpx.HTTPError) as e:
+        conn.last_error = str(e)[:300]
+        db.commit()
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/bank/sync-all", response_model=List[BankSyncResult])
+async def sync_all_bank_connections(db: Session = Depends(get_db)):
+    results: List[BankSyncResult] = []
+    for conn in db.query(models.BankConnection).filter(models.BankConnection.status == "active").all():
+        try:
+            results.append(await _sync_bank_connection(db, conn))
+        except (BankProviderError, httpx.HTTPError) as e:
+            conn.last_error = str(e)[:300]
+            db.commit()
+            results.append(BankSyncResult(connection_id=conn.id, error=str(e)))
+    return results
+
+
+@app.delete("/bank/connections/{connection_id}")
+async def delete_bank_connection(connection_id: int, db: Session = Depends(get_db)):
+    conn = _get_connection(db, connection_id)
+    if conn.session_id and conn.status == "active":
+        try:
+            await _make_bank_client(_get_or_create_settings(db)).delete_session(conn.session_id)
+        except Exception:
+            pass  # révocation côté banque best-effort : le consentement expirera de toute façon
+    # Les comptes et leur historique sont conservés, simplement déliés de la banque
+    db.query(models.Account).filter(models.Account.bank_connection_id == conn.id).update(
+        {models.Account.bank_connection_id: None}
+    )
+    conn.status = "revoked"
+    conn.session_id = None
+    conn.state = None
+    db.commit()
+    return {"status": "revoked", "id": connection_id}
+
+
+@app.post("/accounts/{source_id}/merge-into/{target_id}", response_model=AccountRead)
+def merge_accounts(source_id: int, target_id: int, db: Session = Depends(get_db)):
+    """
+    Fusionne un compte (typiquement créé par la synchronisation bancaire) dans un compte existant :
+    transactions, virements et lien bancaire sont transférés, puis le compte source est supprimé.
+    """
+    if source_id == target_id:
+        raise HTTPException(status_code=400, detail="Choisissez deux comptes différents.")
+    source = _resolve_account(db, source_id, for_write=False)
+    target = _resolve_account(db, target_id)
+    if source.is_primary:
+        raise HTTPException(status_code=400, detail="Le compte principal ne peut pas être fusionné dans un autre.")
+    if source.external_id and target.external_id:
+        raise HTTPException(status_code=400, detail="Les deux comptes sont déjà reliés à une banque.")
+
+    db.query(models.Transaction).filter(models.Transaction.account_id == source.id).update(
+        {models.Transaction.account_id: target.id}
+    )
+    db.query(models.AccountTransfer).filter(models.AccountTransfer.from_account_id == source.id).update(
+        {models.AccountTransfer.from_account_id: target.id}
+    )
+    db.query(models.AccountTransfer).filter(models.AccountTransfer.to_account_id == source.id).update(
+        {models.AccountTransfer.to_account_id: target.id}
+    )
+    # Virements devenus internes à un même compte : sans effet, on les supprime
+    db.query(models.AccountTransfer).filter(
+        models.AccountTransfer.from_account_id == models.AccountTransfer.to_account_id
+    ).delete(synchronize_session=False)
+    if source.external_id:
+        target.external_id, source.external_id = source.external_id, None
+        target.bank_connection_id = source.bank_connection_id
+        target.last_synced_at = source.last_synced_at
+        target.balance = source.balance  # le solde bancaire fait foi
+        if not target.institution:
+            target.institution = source.institution
+    db.flush()
+    db.delete(source)
+    db.flush()
+    _sync_budget_balance(db)
+    db.commit()
+    db.refresh(target)
+    return _account_read(db, target)
+
+
+# ============================================================================
+# FOURNISSEUR IA (OLLAMA LOCAL OU CLOUD COMPATIBLE OPENAI)
+# ============================================================================
+
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def _apply_ai_config(row: models.BudgetSettings) -> None:
+    llm_service.configure(
+        provider=row.ai_provider or "ollama",
+        api_base_url=row.ai_api_base_url,
+        api_key=row.ai_api_key,
+        text_model=row.ai_text_model,
+        vision_model=row.ai_vision_model,
+    )
+
+
+def _validate_api_base_url(url: str) -> str:
+    url = url.strip().rstrip("/")
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise HTTPException(status_code=422, detail="URL d'API invalide (ex. https://api.exemple.com/v1).")
+    # La clé API ne doit jamais transiter en clair vers un serveur distant
+    if parsed.scheme == "http" and parsed.hostname not in LOCAL_HOSTS:
+        raise HTTPException(status_code=422, detail="HTTPS obligatoire pour un fournisseur IA distant.")
+    return url
+
+
+def _ai_config_response(row: models.BudgetSettings) -> AIConfigRead:
+    key = row.ai_api_key or ""
+    presets = [
+        AIProviderPreset(
+            id="ollama",
+            label="Ollama (local, 100 % privé)",
+            base_url="http://localhost:11434",
+            text_model=row.preferred_llm_model,
+            vision_model=row.preferred_vision_model,
+            is_local=True,
+        )
+    ] + [
+        AIProviderPreset(
+            id=pid,
+            label=p["label"],
+            base_url=p["base_url"],
+            text_model=p["text_model"],
+            vision_model=p["vision_model"],
+            is_local=False,
+        )
+        for pid, p in CLOUD_PROVIDER_PRESETS.items()
+    ]
+    return AIConfigRead(
+        provider=row.ai_provider or "ollama",
+        api_base_url=row.ai_api_base_url,
+        text_model=row.ai_text_model,
+        vision_model=row.ai_vision_model,
+        has_api_key=bool(key),
+        api_key_hint=f"…{key[-4:]}" if len(key) >= 8 else None,
+        presets=presets,
+    )
+
+
+@app.get("/ai/config", response_model=AIConfigRead)
+def get_ai_config(db: Session = Depends(get_db)):
+    return _ai_config_response(_get_or_create_settings(db))
+
+
+@app.put("/ai/config", response_model=AIConfigRead)
+def update_ai_config(payload: AIConfigUpdate, db: Session = Depends(get_db)):
+    row = _get_or_create_settings(db)
+    row.ai_provider = payload.provider
+    if payload.provider == "custom":
+        if not (payload.api_base_url or "").strip():
+            raise HTTPException(status_code=422, detail="URL d'API requise pour un fournisseur personnalisé.")
+        row.ai_api_base_url = _validate_api_base_url(payload.api_base_url)
+    else:
+        row.ai_api_base_url = None  # URL officielle du preset
+    row.ai_text_model = (payload.text_model or "").strip() or None
+    row.ai_vision_model = (payload.vision_model or "").strip() or None
+    if payload.api_key is not None:
+        row.ai_api_key = payload.api_key.strip() or None
+    db.commit()
+    db.refresh(row)
+    _apply_ai_config(row)
+    return _ai_config_response(row)
+
+
+@app.get("/ai/models", response_model=List[str])
+async def list_ai_models():
+    try:
+        return await llm_service.list_available_models()
+    except LLMProviderError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Fournisseur IA injoignable : {type(e).__name__}")
+
+
+@app.post("/ai/test", response_model=AITestResponse)
+async def test_ai_provider():
+    try:
+        result = await llm_service.test_connection()
+        return AITestResponse(
+            ok=True,
+            provider=result["provider"],
+            model=result["model"],
+            detail=f"Connexion réussie avec le modèle {result['model']}.",
+        )
+    except LLMProviderError as e:
+        detail = str(e)
+    except Exception as e:
+        detail = f"Fournisseur IA injoignable ou réponse invalide ({type(e).__name__})."
+    return AITestResponse(
+        ok=False,
+        provider=llm_service.provider,
+        model=llm_service.cloud_text_model if llm_service.is_cloud else llm_service.model,
+        detail=detail,
     )
 
 
@@ -1026,6 +1900,7 @@ async def classify_transaction(
     payload: TransactionClassifyRequest,
     db: Session = Depends(get_db),
 ):
+    target_account = _resolve_account(db, payload.account_id)
     try:
         today = date.today()
         settings_row = _get_or_create_settings(db)
@@ -1063,12 +1938,11 @@ async def classify_transaction(
             amount=amount_val,
             category=ai_result.category,
             is_recurring=ai_result.is_recurring,
+            account_id=target_account.id,
         )
 
         db.add(new_db_transaction)
-        settings_row.current_bank_balance = round(
-            settings_row.current_bank_balance - amount_val, 2
-        )
+        _apply_balance_delta(db, target_account, -amount_val)
         db.commit()
         db.refresh(new_db_transaction)
 
@@ -1121,6 +1995,7 @@ def confirm_preview_transactions(
     db: Session = Depends(get_db),
 ):
     settings_row = _get_or_create_settings(db)
+    target_account = _resolve_account(db, payload.account_id)
     saved_txs: List[models.Transaction] = []
     total_deducted = 0.0
 
@@ -1133,15 +2008,14 @@ def confirm_preview_transactions(
             amount=amt,
             category=item.category,
             is_recurring=item.is_recurring,
+            account_id=target_account.id,
         )
         db.add(db_tx)
         saved_txs.append(db_tx)
         total_deducted += amt
 
     if saved_txs:
-        settings_row.current_bank_balance = round(
-            settings_row.current_bank_balance - total_deducted, 2
-        )
+        _apply_balance_delta(db, target_account, -total_deducted)
         db.commit()
         for tx in saved_txs:
             db.refresh(tx)
@@ -1160,9 +2034,11 @@ def confirm_preview_transactions(
 async def ingest_transaction_file(
     file: UploadFile = File(...),
     skip_duplicates: bool = Query(default=True),
+    account_id: Optional[int] = Query(default=None),
     db: Session = Depends(get_db),
 ):
     settings_row = _get_or_create_settings(db)
+    target_account = _resolve_account(db, account_id)
     today = date.today()
     source_type, raw_items, notes = await _extract_raw_items_from_upload(
         file, settings_row, today
@@ -1174,13 +2050,12 @@ async def ingest_transaction_file(
         ref_date=today,
         llm_model=settings_row.preferred_llm_model,
         skip_duplicates=skip_duplicates,
+        account_id=target_account.id,
     )
 
     if saved_txs:
         total_deducted = sum(float(tx.amount) for tx in saved_txs)
-        settings_row.current_bank_balance = round(
-            settings_row.current_bank_balance - total_deducted, 2
-        )
+        _apply_balance_delta(db, target_account, -total_deducted)
         db.commit()
 
     return BulkIngestionResponse(
@@ -1197,9 +2072,18 @@ async def ingest_transaction_file(
 def list_transactions(
     year: Optional[int] = Query(default=None),
     month: Optional[int] = Query(default=None, ge=1, le=12),
+    account_id: Optional[int] = Query(default=None),
     db: Session = Depends(get_db),
 ):
     query = db.query(models.Transaction)
+    if account_id is not None:
+        primary = _ensure_primary_account(db)
+        if account_id == primary.id:
+            query = query.filter(
+                (models.Transaction.account_id == account_id) | models.Transaction.account_id.is_(None)
+            )
+        else:
+            query = query.filter(models.Transaction.account_id == account_id)
     if year is not None:
         query = query.filter(extract("year", models.Transaction.date) == year)
     if month is not None:
@@ -1217,7 +2101,7 @@ def update_transaction(
     if not tx:
         raise HTTPException(status_code=404, detail="Transaction introuvable")
 
-    settings_row = _get_or_create_settings(db)
+    current_account = _resolve_account(db, tx.account_id, for_write=False)
 
     if payload.clean_merchant is not None:
         tx.clean_merchant = payload.clean_merchant.strip()
@@ -1225,9 +2109,15 @@ def update_transaction(
         old_amt = float(tx.amount)
         new_amt = round(abs(float(payload.amount)), 2)
         tx.amount = new_amt
-        settings_row.current_bank_balance = round(
-            settings_row.current_bank_balance + (old_amt - new_amt), 2
-        )
+        _apply_balance_delta(db, current_account, old_amt - new_amt)
+    if payload.account_id is not None and payload.account_id != current_account.id:
+        # Déplacement de l'opération : rembourse l'ancien compte, débite le nouveau
+        new_account = _resolve_account(db, payload.account_id)
+        _apply_balance_delta(db, current_account, float(tx.amount))
+        _apply_balance_delta(db, new_account, -float(tx.amount))
+        tx.account_id = new_account.id
+    elif tx.account_id is None:
+        tx.account_id = current_account.id
     if payload.category is not None:
         tx.category = payload.category
     if payload.is_recurring is not None:
@@ -1267,9 +2157,8 @@ def delete_transaction(tx_id: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Transaction introuvable")
 
     settings_row = _get_or_create_settings(db)
-    settings_row.current_bank_balance = round(
-        settings_row.current_bank_balance + float(tx.amount), 2
-    )
+    account = _resolve_account(db, tx.account_id, for_write=False)
+    _apply_balance_delta(db, account, float(tx.amount))
     db.delete(tx)
     db.commit()
     return {

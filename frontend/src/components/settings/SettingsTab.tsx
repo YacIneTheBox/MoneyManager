@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useBudget } from '../../context/BudgetContext';
 import { api } from '../../services/api';
 import { RolloverMode } from '../../types';
+import { AIProviderCard } from './AIProviderCard';
 import {
   Settings as SettingsIcon,
   Save,
@@ -394,6 +395,9 @@ export const SettingsTab: React.FC = () => {
           </div>
         </form>
       </div>
+
+      {/* FOURNISSEUR IA (LOCAL OU CLOUD) */}
+      <AIProviderCard />
 
       {/* 5. COFFRE-FORT LOCAL & SÉCURITÉ (AURA VAULT) */}
       <div className="bg-obsidian-900 rounded-2xl p-6 border border-obsidian-800 shadow-xl text-xs">

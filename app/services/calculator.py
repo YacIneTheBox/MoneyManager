@@ -3,9 +3,9 @@ from datetime import date, timedelta
 import math
 import statistics
 from typing import Dict, List, Optional, Tuple
-from sqlalchemy import func
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
-from app.models import SavingsGoal, Transaction
+from app.models import Account, SavingsGoal, Transaction
 from app.schemas import (
     BalancePredictionRequest,
     BalancePredictionResponse,
@@ -28,6 +28,15 @@ def _clamped_date(year: int, month: int, day: int) -> date:
 def _add_months(year: int, month: int, delta: int) -> Tuple[int, int]:
     total = (year * 12 + (month - 1)) + delta
     return total // 12, (total % 12) + 1
+
+
+def budget_scope_filter():
+    """
+    Restreint les dépenses aux comptes inclus dans le budget (comptes courants, espèces).
+    Les opérations sans compte (anciennes données) sont rattachées au compte principal.
+    """
+    budget_ids = select(Account.id).where(Account.include_in_budget.is_(True))
+    return or_(Transaction.account_id.is_(None), Transaction.account_id.in_(budget_ids))
 
 
 class BudgetEngine:
@@ -71,6 +80,7 @@ class BudgetEngine:
                 Transaction.date <= cycle_end,
                 Transaction.is_recurring.is_(False),
                 Transaction.amount.isnot(None),
+                budget_scope_filter(),
             )
             .scalar()
         )
@@ -90,6 +100,7 @@ class BudgetEngine:
                 Transaction.date <= cycle_end,
                 Transaction.is_recurring.is_(False),
                 Transaction.amount.isnot(None),
+                budget_scope_filter(),
             )
             .all()
         )
@@ -124,6 +135,7 @@ class BudgetEngine:
                 Transaction.date <= cycle_end,
                 Transaction.is_recurring.is_(False),
                 Transaction.amount.isnot(None),
+                budget_scope_filter(),
             )
             .all()
         )
@@ -138,6 +150,7 @@ class BudgetEngine:
                     Transaction.date <= ref_date,
                     Transaction.is_recurring.is_(False),
                     Transaction.amount.isnot(None),
+                    budget_scope_filter(),
                 )
                 .all()
             )
@@ -188,6 +201,7 @@ class BudgetEngine:
                     Transaction.date <= ref_date,
                     Transaction.is_recurring.is_(False),
                     Transaction.amount.isnot(None),
+                    budget_scope_filter(),
                 )
                 .all()
             )

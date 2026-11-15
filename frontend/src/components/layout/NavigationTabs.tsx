@@ -6,11 +6,13 @@ import {
   CalendarDays,
   Target,
   Settings as SettingsIcon,
+  Landmark,
 } from 'lucide-react';
 
 export type TabId =
   | 'dashboard'
   | 'transactions'
+  | 'accounts'
   | 'simulations'
   | 'calendar'
   | 'savings'
@@ -24,6 +26,7 @@ interface NavigationTabsProps {
 const TABS: { id: TabId; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'dashboard', label: 'Tableau de bord', icon: BarChart3 },
   { id: 'transactions', label: 'Transactions & Import', icon: CreditCard },
+  { id: 'accounts', label: 'Comptes & Patrimoine', icon: Landmark },
   { id: 'simulations', label: 'Simulations & Avenir', icon: Sparkles },
   { id: 'calendar', label: 'Calendrier', icon: CalendarDays },
   { id: 'savings', label: 'Tirelires & Charges', icon: Target },

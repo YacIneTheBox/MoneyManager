@@ -1,6 +1,64 @@
-from datetime import date
-from sqlalchemy import Boolean, Column, Date, Float, Integer, String
+from datetime import date, datetime
+from sqlalchemy import Boolean, Column, Date, DateTime, Float, ForeignKey, Integer, String
 from app.database import Base
+
+# Types de comptes ; les comptes "courants" alimentent le moteur budgétaire par défaut
+ACCOUNT_TYPES = ("checking", "savings", "livret_a", "ldds", "pel", "investment", "cash", "other")
+BUDGET_ACCOUNT_TYPES = ("checking", "cash")
+
+
+class Account(Base):
+    __tablename__ = "accounts"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String, nullable=False)
+    type = Column(String, default="checking", nullable=False)
+    institution = Column(String, nullable=True, default=None)
+    balance = Column(Float, default=0.0, nullable=False)
+    currency = Column(String, default="EUR", nullable=False)
+    # Inclus dans le calcul du budget quotidien (solde disponible + dépenses du cycle)
+    include_in_budget = Column(Boolean, default=True, nullable=False)
+    # Compte par défaut des nouvelles opérations (un seul compte principal)
+    is_primary = Column(Boolean, default=False, nullable=False)
+    is_archived = Column(Boolean, default=False, nullable=False)
+    # Identifiant chez l'agrégateur Open Banking (synchronisation bancaire, Phase 2)
+    external_id = Column(String, nullable=True, default=None, index=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    bank_connection_id = Column(Integer, ForeignKey("bank_connections.id"), nullable=True, index=True)
+    last_synced_at = Column(DateTime, nullable=True, default=None)
+
+
+class BankConnection(Base):
+    """Consentement DSP2 auprès d'une banque (via l'agrégateur Open Banking)."""
+
+    __tablename__ = "bank_connections"
+
+    id = Column(Integer, primary_key=True, index=True)
+    provider = Column(String, default="enablebanking", nullable=False)
+    aspsp_name = Column(String, nullable=False)
+    aspsp_country = Column(String, default="FR", nullable=False)
+    # Jeton anti-CSRF à usage unique du retour d'autorisation
+    state = Column(String, unique=True, index=True, nullable=True)
+    session_id = Column(String, nullable=True, default=None)
+    # pending | active | expired | error | revoked
+    status = Column(String, default="pending", nullable=False)
+    valid_until = Column(DateTime, nullable=True, default=None)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    last_sync_at = Column(DateTime, nullable=True, default=None)
+    last_error = Column(String, nullable=True, default=None)
+
+
+class AccountTransfer(Base):
+    """Virement interne entre deux comptes : n'est pas une dépense, ne fausse pas la médiane."""
+
+    __tablename__ = "account_transfers"
+
+    id = Column(Integer, primary_key=True, index=True)
+    date = Column(Date, default=date.today, nullable=False)
+    from_account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True)
+    to_account_id = Column(Integer, ForeignKey("accounts.id"), nullable=False, index=True)
+    amount = Column(Float, nullable=False)
+    label = Column(String, nullable=True, default=None)
 
 
 class Transaction(Base):
@@ -13,6 +71,10 @@ class Transaction(Base):
     amount = Column(Float, nullable=False)
     category = Column(String, nullable=False)
     is_recurring = Column(Boolean, default=False, nullable=False)
+    # NULL = compte principal (rétrocompatibilité)
+    account_id = Column(Integer, ForeignKey("accounts.id"), nullable=True, index=True)
+    # Identifiant bancaire (synchronisation Open Banking) : évite les doublons entre synchronisations
+    external_id = Column(String, nullable=True, default=None, index=True)
 
 
 class EventCostCache(Base):
@@ -78,4 +140,15 @@ class BudgetSettings(Base):
     vault_password_hash = Column(String, nullable=True, default=None)
     vault_salt = Column(String, nullable=True, default=None)
     vault_pin_enabled = Column(Boolean, default=False, nullable=False)
+    # Fournisseur IA : "ollama" (local) ou cloud compatible OpenAI (openai, groq, mistral, custom).
+    # La clé API est protégée par le chiffrement SQLCipher de la base et n'est jamais renvoyée par l'API.
+    ai_provider = Column(String, default="ollama", nullable=False)
+    ai_api_base_url = Column(String, nullable=True, default=None)
+    ai_api_key = Column(String, nullable=True, default=None)
+    ai_text_model = Column(String, nullable=True, default=None)
+    ai_vision_model = Column(String, nullable=True, default=None)
+    # Synchronisation bancaire (Enable Banking). Clé privée protégée par SQLCipher, jamais renvoyée.
+    bank_app_id = Column(String, nullable=True, default=None)
+    bank_private_key = Column(String, nullable=True, default=None)
+    bank_redirect_url = Column(String, nullable=True, default=None)
 

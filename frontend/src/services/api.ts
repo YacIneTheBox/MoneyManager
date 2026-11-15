@@ -1,4 +1,16 @@
 import {
+  BankConfig,
+  BankConnection,
+  BankInstitution,
+  BankSyncResult,
+  Account,
+  AccountCreate,
+  AccountTransfer,
+  AccountUpdate,
+  NetWorthSummary,
+  AIConfig,
+  AIConfigUpdate,
+  AITestResponse,
   BalancePredictionResponse,
   BudgetCalculationRequest,
   BudgetCalculationResponse,
@@ -189,11 +201,15 @@ export const api = {
     return handleResponse<Transaction[]>(res);
   },
 
-  async classifyTransaction(raw_text: string, transaction_date?: string): Promise<TransactionClassifiedResponse> {
+  async classifyTransaction(
+    raw_text: string,
+    transaction_date?: string,
+    account_id?: number | null
+  ): Promise<TransactionClassifiedResponse> {
     const res = await apiFetch('/transactions/classify', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ raw_text, transaction_date }),
+      body: JSON.stringify({ raw_text, transaction_date, account_id: account_id ?? null }),
     });
     return handleResponse<TransactionClassifiedResponse>(res);
   },
@@ -227,12 +243,13 @@ export const api = {
 
   async confirmIngest(
     source_type: 'csv' | 'pdf' | 'image',
-    items: PreviewTransactionItem[]
+    items: PreviewTransactionItem[],
+    account_id?: number | null
   ): Promise<BulkIngestionResponse> {
     const res = await apiFetch('/transactions/ingest/confirm', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ source_type, items }),
+      body: JSON.stringify({ source_type, items, account_id: account_id ?? null }),
     });
     return handleResponse<BulkIngestionResponse>(res);
   },
@@ -411,5 +428,143 @@ export const api = {
       method: 'DELETE',
     });
     return handleResponse<{ status: string; id: number }>(res);
+  },
+
+  // Comptes multiples & patrimoine
+  async getAccounts(includeArchived = false): Promise<Account[]> {
+    const res = await apiFetch(`/accounts${includeArchived ? '?include_archived=true' : ''}`);
+    return handleResponse<Account[]>(res);
+  },
+
+  async createAccount(account: AccountCreate): Promise<Account> {
+    const res = await apiFetch('/accounts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(account),
+    });
+    return handleResponse<Account>(res);
+  },
+
+  async updateAccount(id: number, patch: AccountUpdate): Promise<Account> {
+    const res = await apiFetch(`/accounts/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+    return handleResponse<Account>(res);
+  },
+
+  async deleteAccount(id: number): Promise<{ status: 'deleted' | 'archived'; id: number }> {
+    const res = await apiFetch(`/accounts/${id}`, { method: 'DELETE' });
+    return handleResponse<{ status: 'deleted' | 'archived'; id: number }>(res);
+  },
+
+  async getNetWorth(): Promise<NetWorthSummary> {
+    const res = await apiFetch('/accounts/summary');
+    return handleResponse<NetWorthSummary>(res);
+  },
+
+  async getTransfers(): Promise<AccountTransfer[]> {
+    const res = await apiFetch('/accounts/transfers');
+    return handleResponse<AccountTransfer[]>(res);
+  },
+
+  async createTransfer(transfer: {
+    from_account_id: number;
+    to_account_id: number;
+    amount: number;
+    date?: string;
+    label?: string;
+  }): Promise<AccountTransfer> {
+    const res = await apiFetch('/accounts/transfers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(transfer),
+    });
+    return handleResponse<AccountTransfer>(res);
+  },
+
+  async deleteTransfer(id: number): Promise<{ status: string; id: number }> {
+    const res = await apiFetch(`/accounts/transfers/${id}`, { method: 'DELETE' });
+    return handleResponse<{ status: string; id: number }>(res);
+  },
+
+  async mergeAccount(sourceId: number, targetId: number): Promise<Account> {
+    const res = await apiFetch(`/accounts/${sourceId}/merge-into/${targetId}`, { method: 'POST' });
+    return handleResponse<Account>(res);
+  },
+
+  // Synchronisation bancaire Open Banking (Enable Banking)
+  async getBankConfig(): Promise<BankConfig> {
+    const res = await apiFetch('/bank/config');
+    return handleResponse<BankConfig>(res);
+  },
+
+  async updateBankConfig(config: { app_id?: string; private_key?: string; redirect_url?: string }): Promise<BankConfig> {
+    const res = await apiFetch('/bank/config', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(config),
+    });
+    return handleResponse<BankConfig>(res);
+  },
+
+  async getBankInstitutions(country: string): Promise<BankInstitution[]> {
+    const res = await apiFetch(`/bank/institutions?country=${encodeURIComponent(country)}`);
+    return handleResponse<BankInstitution[]>(res);
+  },
+
+  async getBankConnections(): Promise<BankConnection[]> {
+    const res = await apiFetch('/bank/connections');
+    return handleResponse<BankConnection[]>(res);
+  },
+
+  async connectBank(aspsp_name: string, country: string): Promise<{ connection_id: number; auth_url: string; opened_in_browser: boolean }> {
+    const res = await apiFetch('/bank/connections', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ aspsp_name, country, open_browser: true }),
+    });
+    return handleResponse<{ connection_id: number; auth_url: string; opened_in_browser: boolean }>(res);
+  },
+
+  async syncBankConnection(id: number): Promise<BankSyncResult> {
+    const res = await apiFetch(`/bank/connections/${id}/sync`, { method: 'POST' });
+    return handleResponse<BankSyncResult>(res);
+  },
+
+  async syncAllBanks(): Promise<BankSyncResult[]> {
+    const res = await apiFetch('/bank/sync-all', { method: 'POST' });
+    return handleResponse<BankSyncResult[]>(res);
+  },
+
+  async disconnectBank(id: number): Promise<{ status: string; id: number }> {
+    const res = await apiFetch(`/bank/connections/${id}`, { method: 'DELETE' });
+    return handleResponse<{ status: string; id: number }>(res);
+  },
+
+  // Fournisseur IA (Ollama local ou cloud compatible OpenAI)
+  async getAIConfig(): Promise<AIConfig> {
+    const res = await apiFetch('/ai/config');
+    return handleResponse<AIConfig>(res);
+  },
+
+  async updateAIConfig(config: AIConfigUpdate): Promise<AIConfig> {
+    const res = await apiFetch('/ai/config', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(config),
+    });
+    return handleResponse<AIConfig>(res);
+  },
+
+  async listAIModels(): Promise<string[]> {
+    const res = await apiFetch('/ai/models');
+    return handleResponse<string[]>(res);
+  },
+
+  async testAIProvider(): Promise<AITestResponse> {
+    const res = await apiFetch('/ai/test', { method: 'POST' });
+    return handleResponse<AITestResponse>(res);
   },
 };

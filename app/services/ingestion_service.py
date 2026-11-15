@@ -425,6 +425,7 @@ class IngestionService:
         ref_date: Optional[date] = None,
         llm_model: Optional[str] = None,
         skip_duplicates: bool = False,
+        account_id: Optional[int] = None,
     ) -> Tuple[List[models.Transaction], int]:
         preview_items = await self.prepare_preview_items(
             raw_items=raw_items, db=db, ref_date=ref_date, llm_model=llm_model
@@ -444,6 +445,7 @@ class IngestionService:
                 amount=p_item.amount,
                 category=p_item.category,
                 is_recurring=p_item.is_recurring,
+                account_id=account_id,
             )
             db.add(db_tx)
             saved_transactions.append(db_tx)
