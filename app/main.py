@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from app import models
 from app.database import BASE_DIR, SessionLocal, get_db, run_database_migrations
 from app.schemas import (
+    BankSyncProgress,
     AccountCreate,
     AccountRead,
     AccountTransferCreate,
@@ -920,7 +921,21 @@ async def bank_callback(
     )
 
 
-async def _sync_bank_connection(db: Session, conn: models.BankConnection) -> BankSyncResult:
+# Avancement des synchronisations en arrière-plan (en mémoire : il ne survit pas à un redémarrage)
+_bank_sync_progress: dict[int, BankSyncProgress] = {}
+
+
+def _merchant_memo_key(item: dict) -> str:
+    """Clé de regroupement d'un commerçant : sans chiffres ni ponctuation (dates, n° de carte)."""
+    base = (item.get("counterparty") or item.get("raw_text") or "").lower()
+    key = " ".join("".join(ch if ch.isalpha() else " " for ch in base).split())
+    # Un libellé trop court (« cb », « prlv ») regrouperait des commerçants différents
+    return key if len(key.replace(" ", "")) >= 5 else ""
+
+
+async def _sync_bank_connection(
+    db: Session, conn: models.BankConnection, progress: Optional[BankSyncProgress] = None
+) -> BankSyncResult:
     result = BankSyncResult(connection_id=conn.id)
     now = datetime.now(timezone.utc)
     if conn.status == "active" and conn.valid_until and _as_utc(conn.valid_until) < now:
@@ -956,13 +971,14 @@ async def _sync_bank_connection(db: Session, conn: models.BankConnection) -> Ban
         fetched.append((account, raw_txs, balance))
 
     # Phase 2 — application des changements
+    known = {
+        r[0]
+        for r in db.query(models.Transaction.external_id)
+        .filter(models.Transaction.external_id.isnot(None))
+        .all()
+    }
+    to_classify = []
     for account, raw_txs, balance in fetched:
-        known = {
-            r[0]
-            for r in db.query(models.Transaction.external_id)
-            .filter(models.Transaction.external_id.isnot(None))
-            .all()
-        }
         for raw in raw_txs:
             item = bank_sync.normalize_transaction(raw)
             if not item or item["external_id"] in known:
@@ -971,58 +987,83 @@ async def _sync_bank_connection(db: Session, conn: models.BankConnection) -> Ban
             if item["amount"] <= 0:
                 result.skipped_count += 1  # entrée d'argent : le solde bancaire en tient compte
                 continue
+            to_classify.append((account, item))
 
-            previews = await ingestion_service.prepare_preview_items(
-                raw_items=[{
-                    "raw_text": item["raw_text"],
-                    "clean_merchant": item["counterparty"],
-                    "amount": item["amount"],
-                    "date": item["date"],
-                }],
-                db=db,
-                ref_date=today,
-                llm_model=settings_row.preferred_llm_model,
+    if progress:
+        progress.phase = "classifying"
+        progress.total = len(to_classify)
+
+    # Une même enseigne revient souvent (20 passages chez le même commerçant) : on réutilise
+    # sa classification au lieu de réinterroger l'IA pour chaque opération.
+    memo: dict[str, dict] = {}
+    for account, item in to_classify:
+        if progress:
+            progress.done += 1
+        key = _merchant_memo_key(item)
+        known_class = memo.get(key) if key else None
+        raw_item = {
+            "raw_text": item["raw_text"],
+            "clean_merchant": item["counterparty"],
+            "amount": item["amount"],
+            "date": item["date"],
+        }
+        if known_class:
+            raw_item.update(known_class)
+        previews = await ingestion_service.prepare_preview_items(
+            raw_items=[raw_item],
+            db=db,
+            ref_date=today,
+            llm_model=settings_row.preferred_llm_model,
+        )
+        if not previews:
+            result.skipped_count += 1
+            continue
+        preview = previews[0]
+        if key and not known_class and preview.category != "Other":
+            memo[key] = {
+                "clean_merchant": preview.clean_merchant,
+                "category": preview.category,
+                "is_recurring": preview.is_recurring,
+            }
+
+        if preview.is_duplicate:
+            # Déjà saisie manuellement (même date, montant, commerçant) : on la relie à la banque
+            existing = (
+                db.query(models.Transaction)
+                .filter(
+                    models.Transaction.date == preview.date,
+                    models.Transaction.amount == preview.amount,
+                    models.Transaction.external_id.is_(None),
+                )
+                .all()
             )
-            if not previews:
+            match = next(
+                (t for t in existing if (t.clean_merchant or "").strip().lower() == preview.clean_merchant.strip().lower()),
+                existing[0] if existing else None,
+            )
+            if match:
+                match.external_id = item["external_id"]
+                match.account_id = account.id
+                result.matched_count += 1
+            else:
                 result.skipped_count += 1
-                continue
-            preview = previews[0]
+            continue
 
-            if preview.is_duplicate:
-                # Déjà saisie manuellement (même date, montant, commerçant) : on la relie à la banque
-                existing = (
-                    db.query(models.Transaction)
-                    .filter(
-                        models.Transaction.date == preview.date,
-                        models.Transaction.amount == preview.amount,
-                        models.Transaction.external_id.is_(None),
-                    )
-                    .all()
-                )
-                match = next(
-                    (t for t in existing if (t.clean_merchant or "").strip().lower() == preview.clean_merchant.strip().lower()),
-                    existing[0] if existing else None,
-                )
-                if match:
-                    match.external_id = item["external_id"]
-                    match.account_id = account.id
-                    result.matched_count += 1
-                else:
-                    result.skipped_count += 1
-                continue
+        db.add(models.Transaction(
+            date=preview.date,
+            raw_text=preview.raw_text,
+            clean_merchant=preview.clean_merchant,
+            amount=preview.amount,
+            category=preview.category,
+            is_recurring=preview.is_recurring,
+            account_id=account.id,
+            external_id=item["external_id"],
+        ))
+        result.imported_count += 1
 
-            db.add(models.Transaction(
-                date=preview.date,
-                raw_text=preview.raw_text,
-                clean_merchant=preview.clean_merchant,
-                amount=preview.amount,
-                category=preview.category,
-                is_recurring=preview.is_recurring,
-                account_id=account.id,
-                external_id=item["external_id"],
-            ))
-            result.imported_count += 1
-
+    if progress:
+        progress.phase = "saving"
+    for account, raw_txs, balance in fetched:
         # Le solde communiqué par la banque fait foi
         if balance is not None:
             account.balance = balance
@@ -1037,19 +1078,59 @@ async def _sync_bank_connection(db: Session, conn: models.BankConnection) -> Ban
     return result
 
 
-async def _background_bank_sync(connection_id: int) -> None:
+async def _background_bank_sync(connection_id: int, progress: Optional[BankSyncProgress] = None) -> None:
+    if progress is None:
+        progress = BankSyncProgress(connection_id=connection_id, started_at=datetime.now(timezone.utc))
+        _bank_sync_progress[connection_id] = progress
     db = SessionLocal()
     try:
         conn = db.query(models.BankConnection).filter(models.BankConnection.id == connection_id).first()
-        if conn:
-            try:
-                await _sync_bank_connection(db, conn)
-            except Exception as e:
-                db.rollback()
-                conn.last_error = str(e)[:300]
-                db.commit()
+        if not conn:
+            progress.status = "error"
+            progress.error = "Connexion bancaire introuvable."
+            return
+        try:
+            progress.result = await _sync_bank_connection(db, conn, progress)
+            progress.status = "done"
+        except Exception as e:
+            db.rollback()
+            conn.last_error = str(e)[:300]
+            db.commit()
+            progress.status = "error"
+            progress.error = str(e)[:300] if isinstance(e, (BankProviderError, httpx.HTTPError)) else (
+                "Erreur inattendue pendant la synchronisation."
+            )
     finally:
+        progress.phase = "finished"
+        progress.finished_at = datetime.now(timezone.utc)
         db.close()
+
+
+@app.post("/bank/connections/{connection_id}/sync/start", response_model=BankSyncProgress)
+async def start_bank_sync(
+    connection_id: int, background_tasks: BackgroundTasks, db: Session = Depends(get_db)
+):
+    """Lance la synchronisation en arrière-plan ; l'avancement se lit sur /bank/sync/progress."""
+    conn = _get_connection(db, connection_id)
+    current = _bank_sync_progress.get(conn.id)
+    if current and current.status == "running":
+        return current
+    if conn.status != "active":
+        raise HTTPException(
+            status_code=400,
+            detail="Consentement bancaire expiré : reconnectez la banque."
+            if conn.status == "expired"
+            else "Cette connexion bancaire n'est pas active.",
+        )
+    progress = BankSyncProgress(connection_id=conn.id, started_at=datetime.now(timezone.utc))
+    _bank_sync_progress[conn.id] = progress
+    background_tasks.add_task(_background_bank_sync, conn.id, progress)
+    return progress
+
+
+@app.get("/bank/sync/progress", response_model=List[BankSyncProgress])
+def get_bank_sync_progress():
+    return list(_bank_sync_progress.values())
 
 
 @app.post("/bank/connections/{connection_id}/sync", response_model=BankSyncResult)

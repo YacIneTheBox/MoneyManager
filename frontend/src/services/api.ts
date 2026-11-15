@@ -2,6 +2,7 @@ import {
   BankConfig,
   BankConnection,
   BankInstitution,
+  BankSyncProgress,
   BankSyncResult,
   Account,
   AccountCreate,
@@ -569,6 +570,17 @@ export const api = {
   async syncBankConnection(id: number): Promise<BankSyncResult> {
     const res = await apiFetch(`/bank/connections/${id}/sync`, { method: 'POST' });
     return handleResponse<BankSyncResult>(res);
+  },
+
+  /** Lance la synchronisation en arrière-plan (suivre l'avancement avec getBankSyncProgress) */
+  async startBankSync(id: number): Promise<BankSyncProgress> {
+    const res = await apiFetch(`/bank/connections/${id}/sync/start`, { method: 'POST' });
+    return handleResponse<BankSyncProgress>(res);
+  },
+
+  async getBankSyncProgress(): Promise<BankSyncProgress[]> {
+    const res = await apiFetch('/bank/sync/progress');
+    return handleResponse<BankSyncProgress[]>(res);
   },
 
   async syncAllBanks(): Promise<BankSyncResult[]> {

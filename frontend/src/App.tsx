@@ -11,6 +11,8 @@ import { SavingsTab } from './components/savings/SavingsTab';
 import { SettingsTab } from './components/settings/SettingsTab';
 import { AccountsTab } from './components/accounts/AccountsTab';
 import { Toast } from './components/common/Toast';
+import { ConfirmProvider } from './components/common/ConfirmDialog';
+import { QuickAddDialog } from './components/common/QuickAddDialog';
 import { VaultLockModal } from './components/auth/VaultLockModal';
 
 const StartupScreen: React.FC<{ unreachable: boolean; onRetry: () => void }> = ({ unreachable, onRetry }) => (
@@ -45,7 +47,11 @@ const StartupScreen: React.FC<{ unreachable: boolean; onRetry: () => void }> = (
 
 export const AppContent: React.FC = () => {
   const { vaultLocked, engineStatus, loading, refreshAll } = useBudget();
-  const [activeTab, setActiveTab] = useState<TabId>('dashboard');
+  const [activeTab, setActiveTabState] = useState<TabId>('dashboard');
+  const setActiveTab = React.useCallback((tab: TabId) => {
+    setActiveTabState(tab);
+    window.scrollTo({ top: 0 });
+  }, []);
 
   if (engineStatus !== 'ready' || (loading && !vaultLocked)) {
     return (
@@ -80,6 +86,7 @@ export const AppContent: React.FC = () => {
         {activeTab === 'settings' && <SettingsTab />}
       </main>
 
+      <QuickAddDialog />
       <Toast />
     </div>
   );
@@ -88,7 +95,9 @@ export const AppContent: React.FC = () => {
 export const App: React.FC = () => {
   return (
     <BudgetProvider>
-      <AppContent />
+      <ConfirmProvider>
+        <AppContent />
+      </ConfirmProvider>
     </BudgetProvider>
   );
 };

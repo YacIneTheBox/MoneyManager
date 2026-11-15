@@ -184,6 +184,18 @@ export interface BankConnection {
   account_ids: number[];
 }
 
+export interface BankSyncProgress {
+  connection_id: number;
+  status: 'running' | 'done' | 'error';
+  phase: 'fetching' | 'classifying' | 'saving' | 'finished';
+  done: number;
+  total: number;
+  started_at: string | null;
+  finished_at: string | null;
+  result: BankSyncResult | null;
+  error: string | null;
+}
+
 export interface BankSyncResult {
   connection_id: number;
   imported_count: number;

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useBudget } from '../../context/BudgetContext';
+import { useConfirm } from '../common/ConfirmDialog';
 import { api } from '../../services/api';
 import { Account, AccountTransfer, AccountType, ACCOUNT_TYPE_LABELS, NetWorthSummary } from '../../types';
 import { BankSyncCard } from './BankSyncCard';
@@ -27,6 +28,7 @@ const BUDGET_TYPES: AccountType[] = ['checking', 'cash'];
 
 export const AccountsTab: React.FC = () => {
   const { syncBudget, showNotification } = useBudget();
+  const confirm = useConfirm();
 
   const [summary, setSummary] = useState<NetWorthSummary | null>(null);
   const [transfers, setTransfers] = useState<AccountTransfer[]>([]);
@@ -126,26 +128,33 @@ export const AccountsTab: React.FC = () => {
     ).then((ok) => ok && setEditingId(null));
   };
 
-  const handleDelete = (a: Account) => {
-    const msg =
-      a.transaction_count > 0
-        ? `Le compte « ${a.name} » a un historique : il sera archivé (masqué) et non supprimé. Continuer ?`
-        : `Supprimer le compte « ${a.name} » ?`;
-    if (!window.confirm(msg)) return;
+  const handleDelete = async (a: Account) => {
+    const archived = a.transaction_count > 0;
+    const ok = await confirm({
+      title: archived ? `Archiver « ${a.name} » ?` : `Supprimer « ${a.name} » ?`,
+      message: archived
+        ? 'Ce compte a un historique : il sera archivé (masqué) et non supprimé.'
+        : 'Ce compte n’a aucune opération, il sera supprimé.',
+      confirmLabel: archived ? 'Archiver' : 'Supprimer',
+      danger: true,
+    });
+    if (!ok) return;
     run(() => api.deleteAccount(a.id), a.transaction_count > 0 ? 'Compte archivé' : 'Compte supprimé');
   };
 
   // Comptes manuels (non reliés à une banque) dans lesquels fusionner un compte synchronisé
   const mergeTargets = (source: Account) => accounts.filter((t) => t.id !== source.id && !t.bank_connection_id);
 
-  const handleMerge = (source: Account, targetId: number) => {
+  const handleMerge = async (source: Account, targetId: number) => {
     const target = accounts.find((t) => t.id === targetId);
     if (!target) return;
-    const ok = window.confirm(
-      `Fusionner « ${source.name} » dans « ${target.name} » ?\n\n` +
+    const ok = await confirm({
+      title: `Fusionner « ${source.name} » dans « ${target.name} » ?`,
+      message:
         `Les opérations bancaires rejoignent « ${target.name} », qui sera désormais synchronisé avec la banque ` +
         `et prendra le solde bancaire réel (${formatEur(source.balance)}).`,
-    );
+      confirmLabel: 'Fusionner',
+    });
     if (!ok) return;
     run(() => api.mergeAccount(source.id, targetId), `« ${target.name} » est maintenant synchronisé avec la banque`);
   };
@@ -452,10 +461,16 @@ export const AccountsTab: React.FC = () => {
                   </span>
                   <span className="font-mono font-bold text-slate-100">{formatEur(t.amount)}</span>
                   <button
-                    onClick={() =>
-                      window.confirm('Annuler ce virement ? Les soldes seront rétablis.') &&
-                      run(() => api.deleteTransfer(t.id), 'Virement annulé')
-                    }
+                    onClick={async () => {
+                      const ok = await confirm({
+                        title: 'Annuler ce virement ?',
+                        message: 'Les soldes des deux comptes seront rétablis.',
+                        confirmLabel: 'Annuler le virement',
+                        cancelLabel: 'Garder',
+                        danger: true,
+                      });
+                      if (ok) run(() => api.deleteTransfer(t.id), 'Virement annulé');
+                    }}
                     title="Annuler le virement"
                     className="p-1.5 rounded-lg text-slate-500 hover:text-rose-400"
                   >

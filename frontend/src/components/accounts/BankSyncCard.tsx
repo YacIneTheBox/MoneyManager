@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useBudget } from '../../context/BudgetContext';
+import { useConfirm } from '../common/ConfirmDialog';
 import { api } from '../../services/api';
-import { BankConfig, BankConnection, BankInstitution } from '../../types';
+import { BankConfig, BankConnection, BankInstitution, BankSyncProgress } from '../../types';
 import { Building2, ExternalLink, KeyRound, Link2, RefreshCw, Search, Settings2, Unlink } from 'lucide-react';
 
 const inputClass =
@@ -33,8 +34,39 @@ interface Props {
   onChanged: () => Promise<void>;
 }
 
+const PHASE_LABEL: Record<BankSyncProgress['phase'], string> = {
+  fetching: 'Récupération des opérations auprès de la banque…',
+  classifying: 'Classement des opérations',
+  saving: 'Enregistrement…',
+  finished: 'Terminé',
+};
+
+const SyncProgressBar: React.FC<{ p: BankSyncProgress }> = ({ p }) => {
+  const pct = p.phase === 'classifying' && p.total > 0 ? Math.round((p.done / p.total) * 100) : null;
+  return (
+    <div className="mt-2" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct ?? undefined}>
+      <div className="flex justify-between text-[11px] text-slate-400 mb-1">
+        <span>{PHASE_LABEL[p.phase]}</span>
+        {pct !== null && (
+          <span className="font-mono">
+            {p.done}/{p.total}
+          </span>
+        )}
+      </div>
+      <div className="w-full h-1.5 rounded-full bg-obsidian-800 overflow-hidden">
+        {pct !== null ? (
+          <div className="h-full bg-gold-400 rounded-full transition-all duration-500" style={{ width: `${pct}%` }} />
+        ) : (
+          <div className="h-full w-1/3 bg-gold-400/70 rounded-full animate-pulse" />
+        )}
+      </div>
+    </div>
+  );
+};
+
 export const BankSyncCard: React.FC<Props> = ({ onChanged }) => {
   const { showNotification } = useBudget();
+  const confirm = useConfirm();
 
   const [config, setConfig] = useState<BankConfig | null>(null);
   const [connections, setConnections] = useState<BankConnection[]>([]);
@@ -53,8 +85,62 @@ export const BankSyncCard: React.FC<Props> = ({ onChanged }) => {
   const [pendingAuthUrl, setPendingAuthUrl] = useState<string | null>(null);
   const pollRef = useRef<number | null>(null);
 
+  // Avancement des synchronisations d'arrière-plan
+  const [progress, setProgress] = useState<Record<number, BankSyncProgress>>({});
+  const watched = useRef<Set<number>>(new Set());
+  const progressTimer = useRef<number | null>(null);
+
+  const stopProgressPolling = () => {
+    if (progressTimer.current) window.clearInterval(progressTimer.current);
+    progressTimer.current = null;
+  };
+
+  const pollProgress = useCallback(async () => {
+    let list: BankSyncProgress[];
+    try {
+      list = await api.getBankSyncProgress();
+    } catch {
+      return; // réessai au prochain intervalle
+    }
+    setProgress(Object.fromEntries(list.map((p) => [p.connection_id, p])));
+    let finishedAny = false;
+    for (const p of list) {
+      if (!watched.current.has(p.connection_id) || p.status === 'running') continue;
+      watched.current.delete(p.connection_id);
+      finishedAny = true;
+      const name = connectionsRef.current.find((c) => c.id === p.connection_id)?.aspsp_name ?? 'Banque';
+      if (p.status === 'done' && p.result) {
+        const r = p.result;
+        showNotification(
+          `${name} : ${r.imported_count} nouvelle(s) opération(s)` +
+            (r.matched_count ? `, ${r.matched_count} rapprochée(s) avec vos saisies` : ''),
+          'success',
+        );
+      } else if (p.status === 'error') {
+        showNotification(`${name} : ${p.error ?? 'synchronisation impossible'}`, 'error');
+      }
+    }
+    if (finishedAny) {
+      await loadConnections().catch(() => undefined);
+      await onChanged();
+    }
+    if (watched.current.size === 0) stopProgressPolling();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showNotification, onChanged]);
+
+  const watchSync = useCallback(
+    (connectionId: number) => {
+      watched.current.add(connectionId);
+      if (!progressTimer.current) progressTimer.current = window.setInterval(pollProgress, 1000);
+      void pollProgress();
+    },
+    [pollProgress],
+  );
+
+  const connectionsRef = useRef<BankConnection[]>([]);
   const loadConnections = useCallback(async () => {
     const list = await api.getBankConnections();
+    connectionsRef.current = list;
     setConnections(list);
     return list;
   }, []);
@@ -70,9 +156,16 @@ export const BankSyncCard: React.FC<Props> = ({ onChanged }) => {
       })
       .catch(() => undefined);
     loadConnections().catch(() => undefined);
+    // Reprend le suivi d'une synchronisation déjà en cours (ex. juste après la connexion d'une banque)
+    api
+      .getBankSyncProgress()
+      .then((list) => list.filter((p) => p.status === 'running').forEach((p) => watchSync(p.connection_id)))
+      .catch(() => undefined);
     return () => {
       if (pollRef.current) window.clearInterval(pollRef.current);
+      stopProgressPolling();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadConnections]);
 
   const filtered = useMemo(
@@ -129,12 +222,8 @@ export const BankSyncCard: React.FC<Props> = ({ onChanged }) => {
           pollRef.current = null;
           setPendingAuthUrl(null);
           if (conn?.status === 'active') {
-            showNotification(`${conn.aspsp_name} connectée : synchronisation en cours…`, 'success');
-            // Laisse le temps à la première synchronisation d'arrière-plan de se terminer
-            window.setTimeout(() => {
-              loadConnections().catch(() => undefined);
-              onChanged();
-            }, 4000);
+            showNotification(`${conn.aspsp_name} connectée : import des opérations en cours…`, 'success');
+            watchSync(conn.id);
             await onChanged();
           } else if (conn?.status === 'error') {
             showNotification(conn.last_error || 'Connexion bancaire refusée', 'error');
@@ -166,27 +255,26 @@ export const BankSyncCard: React.FC<Props> = ({ onChanged }) => {
     }
   };
 
+  // La synchronisation tourne en arrière-plan : l'interface reste utilisable pendant l'import
   const sync = async (conn: BankConnection) => {
     try {
-      setBusy(true);
-      const r = await api.syncBankConnection(conn.id);
-      showNotification(
-        `${conn.aspsp_name} : ${r.imported_count} nouvelle(s) opération(s)` +
-          (r.matched_count ? `, ${r.matched_count} rapprochée(s) avec vos saisies` : ''),
-        'success',
-      );
-      await loadConnections();
-      await onChanged();
+      const started = await api.startBankSync(conn.id);
+      setProgress((prev) => ({ ...prev, [conn.id]: started }));
+      watchSync(conn.id);
     } catch (err) {
       showNotification(err instanceof Error ? err.message : 'Synchronisation impossible', 'error');
       await loadConnections().catch(() => undefined);
-    } finally {
-      setBusy(false);
     }
   };
 
   const disconnect = async (conn: BankConnection) => {
-    if (!window.confirm(`Déconnecter ${conn.aspsp_name} ? Les comptes et l'historique sont conservés.`)) return;
+    const ok = await confirm({
+      title: `Déconnecter ${conn.aspsp_name} ?`,
+      message: 'Les comptes et l’historique des opérations sont conservés.',
+      confirmLabel: 'Déconnecter',
+      danger: true,
+    });
+    if (!ok) return;
     try {
       setBusy(true);
       await api.disconnectBank(conn.id);
@@ -298,16 +386,21 @@ export const BankSyncCard: React.FC<Props> = ({ onChanged }) => {
                     {c.account_ids.length} compte(s) • Dernière synchro : {formatDateTime(c.last_sync_at)} • Consentement
                     jusqu'au {c.valid_until ? new Date(c.valid_until).toLocaleDateString('fr-FR') : '—'}
                   </div>
-                  {c.last_error && <div className="text-rose-300 mt-1">{c.last_error}</div>}
+                  {progress[c.id]?.status === 'running' ? (
+                    <SyncProgressBar p={progress[c.id]} />
+                  ) : (
+                    c.last_error && <div className="text-rose-300 mt-1">{c.last_error}</div>
+                  )}
                 </div>
                 <div className="flex gap-1.5">
                   {c.status === 'active' && (
                     <button
                       onClick={() => sync(c)}
-                      disabled={busy}
+                      disabled={busy || progress[c.id]?.status === 'running'}
                       className="px-3 py-2 rounded-lg bg-obsidian-850 hover:bg-obsidian-800 border border-obsidian-750 text-slate-200 font-bold flex items-center gap-1.5 disabled:opacity-50"
                     >
-                      <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} /> Synchroniser
+                      <RefreshCw className={`w-3.5 h-3.5 ${progress[c.id]?.status === 'running' ? 'animate-spin' : ''}`} />
+                      {progress[c.id]?.status === 'running' ? 'En cours…' : 'Synchroniser'}
                     </button>
                   )}
                   {(c.status === 'expired' || c.status === 'error') && (

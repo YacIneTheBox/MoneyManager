@@ -84,7 +84,8 @@ def fake_bank(monkeypatch):
     bank = FakeBank()
     monkeypatch.setattr(main_module, "_make_bank_client", lambda row: bank)
     # La synchronisation d'arrière-plan utilise la vraie base : désactivée en test
-    monkeypatch.setattr(main_module, "_background_bank_sync", lambda connection_id: None)
+    monkeypatch.setattr(main_module, "_background_bank_sync", lambda connection_id, progress=None: None)
+    monkeypatch.setattr(main_module, "_bank_sync_progress", {})
     return bank
 
 
@@ -254,3 +255,63 @@ def test_disconnect_revokes_and_keeps_history(client, fake_bank):
     accounts = client.get("/accounts").json()
     assert all(a["bank_connection_id"] is None for a in accounts)
     assert any(t["amount"] == 23.40 for t in client.get("/transactions").json())
+
+
+# ------------------------------------------------- synchronisation en arrière-plan
+
+def test_start_sync_runs_in_background_and_reports_progress(client, fake_bank, db_session, monkeypatch):
+    from app import models
+
+    conn_id = _connect(client, fake_bank)
+
+    async def run_with_test_db(connection_id, progress):
+        conn = db_session.query(models.BankConnection).filter_by(id=connection_id).one()
+        progress.result = await main_module._sync_bank_connection(db_session, conn, progress)
+        progress.status = "done"
+        progress.phase = "finished"
+
+    monkeypatch.setattr(main_module, "_background_bank_sync", run_with_test_db)
+
+    started = client.post(f"/bank/connections/{conn_id}/sync/start")
+    assert started.status_code == 200, started.text
+    assert started.json()["status"] == "running"  # réponse envoyée avant la fin de la synchro
+
+    progress = next(p for p in client.get("/bank/sync/progress").json() if p["connection_id"] == conn_id)
+    assert progress["status"] == "done"
+    assert progress["total"] == 2 and progress["done"] == 2  # Carrefour + Netflix
+    assert progress["result"]["imported_count"] == 2
+
+
+def test_start_sync_refuses_expired_consent(client, fake_bank, db_session):
+    from app import models
+
+    conn_id = _connect(client, fake_bank)
+    conn = db_session.query(models.BankConnection).filter_by(id=conn_id).one()
+    conn.status = "expired"
+    db_session.commit()
+    res = client.post(f"/bank/connections/{conn_id}/sync/start")
+    assert res.status_code == 400
+    assert "reconnectez" in res.json()["detail"]
+
+
+def test_sync_asks_ai_once_per_merchant(client, fake_bank, monkeypatch):
+    from app.schemas import TransactionClassifiedResponse
+
+    calls = []
+
+    async def fake_classify(raw, ref_date=None, model_override=None):
+        calls.append(raw)
+        return TransactionClassifiedResponse(clean_merchant="Zxq Techno", amount=1.0, category="Shopping")
+
+    monkeypatch.setattr(main_module.ingestion_service.llm_service, "classify_transaction", fake_classify)
+    fake_bank.transactions = [
+        _bank_tx(f"Z{i}", 10 + i, f"CB ZXQ TECHNO SARL {i:02d}/11", days_ago=i + 1, creditor="ZXQ TECHNO SARL")
+        for i in range(5)
+    ]
+    conn_id = _connect(client, fake_bank)
+    result = client.post(f"/bank/connections/{conn_id}/sync").json()
+
+    assert result["imported_count"] == 5
+    assert len(calls) == 1  # les 4 suivantes réutilisent la classification du commerçant
+    cats = {t["category"] for t in client.get("/transactions").json() if t["clean_merchant"] == "Zxq Techno"}
+    assert cats == {"Shopping"}

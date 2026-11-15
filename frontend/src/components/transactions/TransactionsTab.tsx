@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { useBudget } from '../../context/BudgetContext';
+import { openQuickAdd } from '../common/quickAdd';
 import { api } from '../../services/api';
 import { CATEGORIES, CategoryType, IngestionPreviewResponse, Transaction } from '../../types';
 import { IngestionPreviewModal } from './IngestionPreviewModal';
@@ -18,7 +19,7 @@ import {
 } from 'lucide-react';
 
 export const TransactionsTab: React.FC = () => {
-  const { transactions, refreshAll, syncBudget, showNotification, accounts } = useBudget();
+  const { transactions, refreshAll, syncBudget, showNotification, accounts, deleteTransactionWithUndo } = useBudget();
   const multiAccount = accounts.length > 1;
   const primaryId = accounts.find((a) => a.is_primary)?.id ?? null;
   const accountLabel = (id: number | null) =>
@@ -96,17 +97,10 @@ export const TransactionsTab: React.FC = () => {
     }
   };
 
-  const handleDelete = async (id: number) => {
-    if (!window.confirm('Voulez-vous supprimer cette opération ? Le montant sera restitué au solde.')) {
-      return;
-    }
-    try {
-      await api.deleteTransaction(id);
-      showNotification('Transaction supprimée et solde réajusté', 'info');
-      await syncBudget();
-    } catch (err) {
-      showNotification(err instanceof Error ? err.message : 'Erreur de suppression', 'error');
-    }
+  // Pas de confirmation : la suppression est annulable depuis la notification
+  const handleDelete = (id: number) => {
+    const tx = transactions.find((t) => t.id === id);
+    if (tx) deleteTransactionWithUndo(tx);
   };
 
   // Filtrage
@@ -343,15 +337,19 @@ export const TransactionsTab: React.FC = () => {
                           </button>
                         </div>
                       ) : (
-                        <div className="flex items-center justify-end gap-1 opacity-0 group-hover:opacity-100 transition">
+                        <div className="flex items-center justify-end gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition">
                           <button
                             onClick={() => startEdit(tx)}
+                            title="Modifier l'opération"
+                            aria-label="Modifier l'opération"
                             className="p-1.5 rounded hover:bg-obsidian-800 text-slate-400 hover:text-gold-400 transition"
                           >
                             <Edit2 className="w-3.5 h-3.5" />
                           </button>
                           <button
                             onClick={() => handleDelete(tx.id)}
+                            title="Supprimer l'opération"
+                            aria-label="Supprimer l'opération"
                             className="p-1.5 rounded hover:bg-rose-950/40 text-slate-400 hover:text-rose-400 transition"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -365,8 +363,35 @@ export const TransactionsTab: React.FC = () => {
 
               {filteredTransactions.length === 0 && (
                 <tr>
-                  <td colSpan={6} className="py-8 text-center text-slate-500">
-                    Aucune transaction trouvée.
+                  <td colSpan={6} className="py-10 text-center">
+                    {transactions.length === 0 ? (
+                      <>
+                        <p className="text-slate-400">Aucune opération pour l'instant.</p>
+                        <p className="text-[11px] text-slate-500 mt-1">
+                          Importe un relevé ci-dessus ou ajoute une dépense avec le bouton « + » (Ctrl+N).
+                        </p>
+                        <button
+                          onClick={openQuickAdd}
+                          className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gold-500 hover:bg-gold-400 text-obsidian-950 text-xs font-bold"
+                        >
+                          + Ajouter une dépense
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <p className="text-slate-400">Aucune opération ne correspond à ces filtres.</p>
+                        <button
+                          onClick={() => {
+                            setSearchTerm('');
+                            setCategoryFilter('all');
+                            setAccountFilter('all');
+                          }}
+                          className="mt-2 text-xs font-semibold text-gold-400 hover:text-gold-300"
+                        >
+                          Réinitialiser les filtres
+                        </button>
+                      </>
+                    )}
                   </td>
                 </tr>
               )}

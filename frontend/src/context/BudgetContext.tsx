@@ -11,10 +11,23 @@ import {
   Transaction,
 } from '../types';
 
-interface NotificationState {
-  message: string;
-  type: 'success' | 'error' | 'info';
+export type NotificationType = 'success' | 'error' | 'info';
+
+export interface NotificationAction {
+  label: string;
+  onClick: () => void | Promise<void>;
 }
+
+export interface NotificationItem {
+  id: number;
+  message: string;
+  type: NotificationType;
+  action?: NotificationAction;
+  /** Appelé quand la notification se ferme sans que l'action ait été choisie */
+  onExpire?: () => void;
+}
+
+const MAX_VISIBLE_NOTIFICATIONS = 4;
 
 /** État du moteur local : la fenêtre s'ouvre souvent avant que le sidecar ne réponde */
 export type EngineStatus = 'starting' | 'ready' | 'unreachable';
@@ -37,15 +50,25 @@ interface BudgetContextType {
   syncing: boolean;
   vaultHasPassword: boolean;
   vaultLocked: boolean;
-  notification: NotificationState | null;
+  notifications: NotificationItem[];
   refreshAll: () => Promise<void>;
   syncBudget: (activeSettings?: BudgetSettings) => Promise<void>;
   updateSettings: (newSettings: BudgetSettings) => Promise<void>;
   unlockVault: (password: string) => Promise<void>;
   lockVault: () => Promise<void>;
   refreshVaultStatus: () => Promise<void>;
-  showNotification: (message: string, type?: 'success' | 'error' | 'info') => void;
-  clearNotification: () => void;
+  /** Supprime une opération avec possibilité d'annuler pendant quelques secondes */
+  deleteTransactionWithUndo: (tx: Transaction) => void;
+  /** Saisie rapide en langage naturel (« Carrefour 23,40 ») classée par l'IA ; renvoie true si enregistrée */
+  addQuickExpense: (text: string, accountId?: number | null) => Promise<boolean>;
+  showNotification: (
+    message: string,
+    type?: NotificationType,
+    action?: NotificationAction,
+    onExpire?: () => void
+  ) => void;
+  /** Ferme une notification ; viaAction = l'utilisateur a cliqué sur son bouton d'action */
+  dismissNotification: (id: number, viaAction?: boolean) => void;
 }
 
 const BudgetContext = createContext<BudgetContextType | undefined>(undefined);
@@ -65,15 +88,43 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [engineStatus, setEngineStatus] = useState<EngineStatus>('starting');
   const [vaultHasPassword, setVaultHasPassword] = useState(false);
   const [vaultLocked, setVaultLocked] = useState(false);
-  const [notification, setNotification] = useState<NotificationState | null>(null);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  // Opérations supprimées dont le délai d'annulation court encore : masquées à chaque rechargement
+  const pendingDeletes = React.useRef<Set<number>>(new Set());
+  const applyFetchedTransactions = useCallback((list: Transaction[]) => {
+    setTransactions(list.filter((t) => !pendingDeletes.current.has(t.id)));
+  }, []);
+  const notificationSeq = React.useRef(0);
 
-  const showNotification = useCallback((message: string, type: 'success' | 'error' | 'info' = 'info') => {
-    setNotification({ message, type });
+  // Les notifications s'empilent (une nouvelle n'efface plus la précédente)
+  // Liste tenue aussi dans une ref : les rappels d'expiration doivent s'exécuter une seule fois,
+  // hors des fonctions de mise à jour d'état (que React peut rejouer)
+  const notificationsRef = React.useRef<NotificationItem[]>([]);
+  const commitNotifications = useCallback((next: NotificationItem[]) => {
+    notificationsRef.current = next;
+    setNotifications(next);
   }, []);
 
-  const clearNotification = useCallback(() => {
-    setNotification(null);
-  }, []);
+  const showNotification = useCallback(
+    (message: string, type: NotificationType = 'info', action?: NotificationAction, onExpire?: () => void) => {
+      const id = ++notificationSeq.current;
+      const all = [...notificationsRef.current, { id, message, type, action, onExpire }];
+      const dropped = all.slice(0, Math.max(0, all.length - MAX_VISIBLE_NOTIFICATIONS));
+      commitNotifications(all.slice(-MAX_VISIBLE_NOTIFICATIONS));
+      dropped.forEach((n) => n.onExpire?.());
+    },
+    [commitNotifications]
+  );
+
+  const dismissNotification = useCallback(
+    (id: number, viaAction = false) => {
+      const item = notificationsRef.current.find((n) => n.id === id);
+      if (!item) return;
+      commitNotifications(notificationsRef.current.filter((n) => n.id !== id));
+      if (!viaAction) item.onExpire?.();
+    },
+    [commitNotifications]
+  );
 
   const refreshVaultStatus = useCallback(async () => {
     try {
@@ -126,7 +177,7 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setAccounts(fetchedAccounts);
 
       setSettings(fetchedSettings);
-      setTransactions(fetchedTxs);
+      applyFetchedTransactions(fetchedTxs);
       setSavingsGoals(fetchedGoals);
       setFixedBills(fetchedBills);
       setMerchantRules(fetchedRules);
@@ -204,7 +255,7 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         ]);
 
         setBudget(syncResult.recalculated_budget);
-        setTransactions(fetchedTxs);
+        applyFetchedTransactions(fetchedTxs);
         await refreshAccounts();
       } catch (err) {
         showNotification(err instanceof Error ? err.message : 'Échec de synchronisation du budget', 'error');
@@ -230,6 +281,79 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
     },
     [showNotification, syncBudget]
+  );
+
+  // Suppression différée : l'opération disparaît tout de suite de l'écran, mais n'est supprimée
+  // côté moteur qu'à la fermeture de la notification. Tant que « Annuler » est visible,
+  // l'annulation est donc garantie (survol, délai d'affichage…).
+  const deleteTransactionWithUndo = useCallback(
+    (tx: Transaction) => {
+      pendingDeletes.current.add(tx.id);
+      setTransactions((list) => list.filter((t) => t.id !== tx.id));
+      showNotification(
+        `« ${tx.clean_merchant} » supprimée (${tx.amount.toFixed(2)} €)`,
+        'info',
+        {
+          label: 'Annuler',
+          onClick: () => {
+            pendingDeletes.current.delete(tx.id);
+            setTransactions((list) =>
+              list.some((t) => t.id === tx.id)
+                ? list
+                : [...list, tx].sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id)
+            );
+          },
+        },
+        async () => {
+          try {
+            await api.deleteTransaction(tx.id);
+          } catch (err) {
+            showNotification(err instanceof Error ? err.message : 'Erreur de suppression', 'error');
+          } finally {
+            pendingDeletes.current.delete(tx.id);
+            await syncBudget();
+          }
+        }
+      );
+    },
+    [showNotification, syncBudget]
+  );
+
+  const addQuickExpense = useCallback(
+    async (text: string, accountId?: number | null) => {
+      try {
+        const res = await api.classifyTransaction(text.trim(), undefined, accountId ?? importAccountId);
+        if (res.is_duplicate) {
+          showNotification(`Déjà enregistrée : ${res.clean_merchant} (${res.amount.toFixed(2)} €)`, 'info');
+          return true;
+        }
+        const createdId = res.id;
+        showNotification(
+          `${res.clean_merchant} · -${res.amount.toFixed(2)} € (${res.category})`,
+          'success',
+          createdId
+            ? {
+                label: 'Annuler',
+                onClick: async () => {
+                  try {
+                    await api.deleteTransaction(createdId);
+                    showNotification('Saisie annulée', 'info');
+                  } catch (err) {
+                    showNotification(err instanceof Error ? err.message : 'Annulation impossible', 'error');
+                  }
+                  await syncBudget();
+                },
+              }
+            : undefined
+        );
+        await syncBudget();
+        return true;
+      } catch (err) {
+        showNotification(err instanceof Error ? err.message : 'Erreur de classification', 'error');
+        return false;
+      }
+    },
+    [importAccountId, showNotification, syncBudget]
   );
 
   useEffect(() => {
@@ -289,15 +413,17 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         syncing,
         vaultHasPassword,
         vaultLocked,
-        notification,
+        notifications,
         refreshAll,
         syncBudget,
         updateSettings: handleUpdateSettings,
         unlockVault,
         lockVault,
         refreshVaultStatus,
+        deleteTransactionWithUndo,
+        addQuickExpense,
         showNotification,
-        clearNotification,
+        dismissNotification,
       }}
     >
       {children}

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useBudget } from '../../context/BudgetContext';
+import { useConfirm } from '../common/ConfirmDialog';
 import { api } from '../../services/api';
 import { CATEGORIES, CategoryType, FixedBill, SavingsGoal } from '../../types';
 import {
@@ -17,6 +18,7 @@ import {
 
 export const SavingsTab: React.FC = () => {
   const { savingsGoals, fixedBills, refreshAll, syncBudget, showNotification } = useBudget();
+  const confirm = useConfirm();
 
   // Création Tirelire
   const [goalName, setGoalName] = useState('');
@@ -58,7 +60,13 @@ export const SavingsTab: React.FC = () => {
   };
 
   const handleDeleteGoal = async (id: number) => {
-    if (!window.confirm('Supprimer cette tirelire ?')) return;
+    const ok = await confirm({
+      title: 'Supprimer cette tirelire ?',
+      message: 'Le montant déjà mis de côté n’est pas modifié sur vos comptes.',
+      confirmLabel: 'Supprimer',
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await api.deleteSavingsGoal(id);
       showNotification('Tirelire supprimée', 'info');
@@ -213,7 +221,9 @@ export const SavingsTab: React.FC = () => {
                   <h4 className="font-bold text-sm text-white">{g.name}</h4>
                   <button
                     onClick={() => handleDeleteGoal(g.id)}
-                    className="p-1 rounded text-slate-500 hover:text-rose-400 opacity-0 group-hover:opacity-100 transition"
+                    title="Supprimer la tirelire"
+                    aria-label={`Supprimer la tirelire ${g.name}`}
+                    className="p-1 rounded text-slate-500 hover:text-rose-400 opacity-0 group-hover:opacity-100 focus:opacity-100 transition"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>

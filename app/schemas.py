@@ -506,6 +506,20 @@ class BankSyncResult(BaseModel):
     error: Optional[str] = None
 
 
+class BankSyncProgress(BaseModel):
+    """Avancement d'une synchronisation bancaire lancée en arrière-plan."""
+
+    connection_id: int
+    status: Literal["running", "done", "error"] = "running"
+    phase: Literal["fetching", "classifying", "saving", "finished"] = "fetching"
+    done: int = 0
+    total: int = 0
+    started_at: Optional[datetime] = None
+    finished_at: Optional[datetime] = None
+    result: Optional[BankSyncResult] = None
+    error: Optional[str] = None
+
+
 AIProviderType = Literal["ollama", "openai", "groq", "mistral", "custom"]
 
 
