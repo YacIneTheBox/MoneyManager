@@ -2,7 +2,9 @@ import {
   BankConfig,
   BankConnection,
   BankInstitution,
+  BalanceHistory,
   BankSyncProgress,
+  BudgetScopeMode,
   BankSyncResult,
   Account,
   AccountCreate,
@@ -258,6 +260,15 @@ export const api = {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(patch),
+    });
+    return handleResponse<Transaction>(res);
+  },
+
+  async setTransactionBudgetScope(id: number, mode: BudgetScopeMode): Promise<Transaction> {
+    const res = await apiFetch(`/transactions/${id}/budget-scope`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode }),
     });
     return handleResponse<Transaction>(res);
   },
@@ -573,6 +584,11 @@ export const api = {
   },
 
   /** Lance la synchronisation en arrière-plan (suivre l'avancement avec getBankSyncProgress) */
+  async getBalanceHistory(): Promise<BalanceHistory> {
+    const res = await apiFetch('/accounts/balance-history');
+    return handleResponse<BalanceHistory>(res);
+  },
+
   async startBankSync(id: number): Promise<BankSyncProgress> {
     const res = await apiFetch(`/bank/connections/${id}/sync/start`, { method: 'POST' });
     return handleResponse<BankSyncProgress>(res);

@@ -127,10 +127,26 @@ export const SavingsTab: React.FC = () => {
     }
   };
 
-  const handleDeleteBill = async (id: number) => {
+  // Suppression annulable : « Annuler » recrée la charge à l'identique
+  const handleDeleteBill = async (bill: FixedBill) => {
     try {
-      await api.deleteFixedBill(id);
-      showNotification('Charge fixe supprimée', 'info');
+      await api.deleteFixedBill(bill.id);
+      showNotification(`« ${bill.name} » supprimée (${bill.amount.toFixed(2)} €/mois)`, 'info', {
+        label: 'Annuler',
+        onClick: async () => {
+          try {
+            await api.createFixedBill({
+              name: bill.name,
+              amount: bill.amount,
+              category: bill.category,
+              is_active: bill.is_active,
+            });
+          } catch (err) {
+            showNotification(err instanceof Error ? err.message : 'Restauration impossible', 'error');
+          }
+          await syncBudget();
+        },
+      });
       await syncBudget();
     } catch (err) {
       showNotification(err instanceof Error ? err.message : 'Erreur', 'error');
@@ -402,7 +418,9 @@ export const SavingsTab: React.FC = () => {
                 </button>
 
                 <button
-                  onClick={() => handleDeleteBill(bill.id)}
+                  onClick={() => handleDeleteBill(bill)}
+                  title="Supprimer la charge"
+                  aria-label={`Supprimer la charge ${bill.name}`}
                   className="p-1 rounded text-slate-500 hover:text-rose-400 transition"
                 >
                   <Trash2 className="w-4 h-4" />

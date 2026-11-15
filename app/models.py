@@ -75,6 +75,19 @@ class Transaction(Base):
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=True, index=True)
     # Identifiant bancaire (synchronisation Open Banking) : évite les doublons entre synchronisations
     external_id = Column(String, nullable=True, default=None, index=True)
+    # Portée budgétaire : l'opération reste dans l'historique et le solde, mais peut être
+    # exclue de tout cycle, ou comptée dans un autre cycle que celui de sa date réelle.
+    exclude_from_budget = Column(Boolean, default=False, nullable=False, server_default="0")
+    budget_date = Column(Date, nullable=True, default=None)
+
+
+class BalanceSnapshot(Base):
+    """Solde budgétaire relevé en fin de journée : construit l'historique réel du compte."""
+
+    __tablename__ = "balance_snapshots"
+
+    date = Column(Date, primary_key=True)
+    balance = Column(Float, nullable=False)
 
 
 class EventCostCache(Base):
@@ -152,3 +165,42 @@ class BudgetSettings(Base):
     bank_private_key = Column(String, nullable=True, default=None)
     bank_redirect_url = Column(String, nullable=True, default=None)
 
+
+
+# ---------------------------------------------------------------------------
+# Cohérence de l'historique du solde
+# ---------------------------------------------------------------------------
+from sqlalchemy import event, inspect as sa_inspect  # noqa: E402
+from sqlalchemy.orm import Session as _Session  # noqa: E402
+
+_BALANCE_FIELDS = ("date", "amount", "account_id", "from_account_id", "to_account_id")
+
+
+@event.listens_for(_Session, "before_flush")
+def _invalidate_stale_balance_snapshots(session, flush_context, instances):
+    """
+    Une opération ou un virement daté du passé (saisi après coup, importé par la banque, modifié
+    ou supprimé) rend faux les relevés de solde pris depuis cette date : on les écarte, et
+    l'historique est alors reconstitué à partir des opérations. Le relevé du jour est réécrit
+    à chaque changement de solde.
+    """
+    affected = []
+    for obj in list(session.new) + list(session.deleted):
+        if isinstance(obj, (Transaction, AccountTransfer)) and obj.date:
+            affected.append(obj.date)
+    for obj in session.dirty:
+        if not isinstance(obj, (Transaction, AccountTransfer)):
+            continue
+        state = sa_inspect(obj)
+        changed = [f for f in _BALANCE_FIELDS if f in state.attrs and state.attrs[f].history.has_changes()]
+        if changed:
+            affected.append(obj.date)
+            affected.extend(d for d in state.attrs["date"].history.deleted if d)
+    if not affected:
+        return
+    since = min(affected)
+    if since >= date.today():
+        return
+    session.query(BalanceSnapshot).filter(
+        BalanceSnapshot.date >= since, BalanceSnapshot.date < date.today()
+    ).delete(synchronize_session=False)

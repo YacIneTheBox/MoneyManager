@@ -1,8 +1,10 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
 import { api, waitForEngine } from '../services/api';
+import { budgetScopeBadge, budgetScopeOf } from '../components/transactions/budgetScope';
 import {
   Account,
   BudgetCalculationResponse,
+  BudgetScopeMode,
   BudgetSettings,
   CalendarEvent,
   FixedBill,
@@ -61,6 +63,8 @@ interface BudgetContextType {
   deleteTransactionWithUndo: (tx: Transaction) => void;
   /** Saisie rapide en langage naturel (« Carrefour 23,40 ») classée par l'IA ; renvoie true si enregistrée */
   addQuickExpense: (text: string, accountId?: number | null) => Promise<boolean>;
+  /** Change le cycle budgétaire d'une opération (annulable depuis la notification) */
+  setBudgetScope: (tx: Transaction, mode: BudgetScopeMode) => Promise<void>;
   showNotification: (
     message: string,
     type?: NotificationType,
@@ -238,7 +242,7 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         const currentDay = now.getDate();
         const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
 
-        const [syncResult, fetchedTxs] = await Promise.all([
+        const [syncResult, fetchedTxs, fetchedBills] = await Promise.all([
           api.syncCalendarBudget({
             monthly_income: currentSettings.monthly_income,
             savings_target_percent: currentSettings.savings_target_percent,
@@ -252,10 +256,13 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             upcoming_event_reserves: 0,
           }),
           api.getTransactions(),
+          // La liste des charges change avec le total déduit : on la recharge en même temps
+          api.getFixedBills(),
         ]);
 
         setBudget(syncResult.recalculated_budget);
         applyFetchedTransactions(fetchedTxs);
+        setFixedBills(fetchedBills);
         await refreshAccounts();
       } catch (err) {
         showNotification(err instanceof Error ? err.message : 'Échec de synchronisation du budget', 'error');
@@ -315,6 +322,36 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           }
         }
       );
+    },
+    [showNotification, syncBudget]
+  );
+
+  const setBudgetScope = useCallback(
+    async (tx: Transaction, mode: BudgetScopeMode) => {
+      const previous = budgetScopeOf(tx);
+      try {
+        const updated = await api.setTransactionBudgetScope(tx.id, mode);
+        const message =
+          mode === 'excluded'
+            ? `« ${tx.clean_merchant} » est hors budget`
+            : mode === 'normal'
+              ? `« ${tx.clean_merchant} » compte à nouveau dans son cycle`
+              : `« ${tx.clean_merchant} » ${budgetScopeBadge(updated)?.toLowerCase()}`;
+        showNotification(message, 'success', {
+          label: 'Annuler',
+          onClick: async () => {
+            try {
+              await api.setTransactionBudgetScope(tx.id, previous);
+            } catch (err) {
+              showNotification(err instanceof Error ? err.message : 'Annulation impossible', 'error');
+            }
+            await syncBudget();
+          },
+        });
+        await syncBudget();
+      } catch (err) {
+        showNotification(err instanceof Error ? err.message : 'Modification impossible', 'error');
+      }
     },
     [showNotification, syncBudget]
   );
@@ -422,6 +459,7 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         refreshVaultStatus,
         deleteTransactionWithUndo,
         addQuickExpense,
+        setBudgetScope,
         showNotification,
         dismissNotification,
       }}

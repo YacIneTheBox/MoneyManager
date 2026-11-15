@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { useBudget } from '../../context/BudgetContext';
 import { openQuickAdd } from '../common/quickAdd';
+import { BalanceChart } from './BalanceChart';
+import { budgetScopeBadge, countsInBudgetOn } from '../transactions/budgetScope';
 import {
   Wallet,
   TrendingUp,
@@ -61,7 +63,9 @@ export const DashboardTab: React.FC<{ onNavigateToTab: (tab: any) => void }> = (
 
   // Ce qu'il reste à dépenser aujourd'hui : la dotation du jour ne tient pas compte des dépenses du jour
   const todayIso = localIsoDate(new Date());
-  const spentToday = transactions.filter((t) => t.date === todayIso).reduce((sum, t) => sum + t.amount, 0);
+  const spentToday = transactions
+    .filter((t) => countsInBudgetOn(t, todayIso))
+    .reduce((sum, t) => sum + t.amount, 0);
   const leftToday = Math.max(0, dailyLimit - spentToday);
   const overToday = Math.max(0, spentToday - dailyLimit);
   const todayPct = dailyLimit > 0 ? Math.min(100, Math.round((spentToday / dailyLimit) * 100)) : spentToday > 0 ? 100 : 0;
@@ -258,6 +262,9 @@ export const DashboardTab: React.FC<{ onNavigateToTab: (tab: any) => void }> = (
         </div>
       </div>
 
+      {/* ÉVOLUTION DU SOLDE SUR LE CYCLE */}
+      <BalanceChart />
+
       {/* BARRE D'ACTION RAPIDE (SAISIE INSTANTANÉE) */}
       <div className="bg-obsidian-900 rounded-2xl p-4 sm:p-5 border border-obsidian-800 shadow-lg">
         <form onSubmit={handleQuickClassify} className="flex flex-col sm:flex-row gap-3">
@@ -312,6 +319,7 @@ export const DashboardTab: React.FC<{ onNavigateToTab: (tab: any) => void }> = (
                     <span className="px-1.5 py-0.2 rounded bg-obsidian-750 text-slate-300 font-mono">
                       {tx.category}
                     </span>
+                    {budgetScopeBadge(tx) && <span className="text-gold-300">{budgetScopeBadge(tx)}</span>}
                   </div>
                 </div>
                 <span className="font-mono font-bold text-slate-100 text-sm">

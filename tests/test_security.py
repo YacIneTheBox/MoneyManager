@@ -108,11 +108,14 @@ def test_alembic_migrations_fresh_and_idempotent(tmp_path):
 
     with temp_engine.connect() as conn:
         version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar()
-        assert version == "0005"
+        assert version == "0007"
         cols = [c["name"] for c in inspect(conn).get_columns("budget_settings")]
         assert "vault_password_hash" in cols
         assert "vault_salt" in cols
         assert "vault_pin_enabled" in cols
+        tx_cols = [c["name"] for c in inspect(conn).get_columns("transactions")]
+        assert "exclude_from_budget" in tx_cols
+        assert "budget_date" in tx_cols
 
 
 def test_csp_forbids_inline_scripts_and_eval(client):

@@ -3,7 +3,7 @@ from datetime import date, timedelta
 import math
 import statistics
 from typing import Dict, List, Optional, Tuple
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 from app.models import Account, SavingsGoal, Transaction
 from app.schemas import (
@@ -36,7 +36,21 @@ def budget_scope_filter():
     Les opérations sans compte (anciennes données) sont rattachées au compte principal.
     """
     budget_ids = select(Account.id).where(Account.include_in_budget.is_(True))
-    return or_(Transaction.account_id.is_(None), Transaction.account_id.in_(budget_ids))
+    return and_(
+        or_(Transaction.account_id.is_(None), Transaction.account_id.in_(budget_ids)),
+        # Opérations marquées « hors budget » : conservées mais comptées dans aucun cycle
+        Transaction.exclude_from_budget.is_(False),
+    )
+
+
+def budget_date_expr():
+    """Date qui détermine le cycle d'une opération : sa date budgétaire si elle a été
+    rattachée à un autre cycle, sinon sa date réelle."""
+    return func.coalesce(Transaction.budget_date, Transaction.date)
+
+
+def effective_budget_date(tx: Transaction) -> date:
+    return tx.budget_date or tx.date
 
 
 class BudgetEngine:
@@ -76,8 +90,8 @@ class BudgetEngine:
         total = (
             db.query(func.sum(func.abs(Transaction.amount)))
             .filter(
-                Transaction.date >= cycle_start,
-                Transaction.date <= cycle_end,
+                budget_date_expr() >= cycle_start,
+                budget_date_expr() <= cycle_end,
                 Transaction.is_recurring.is_(False),
                 Transaction.amount.isnot(None),
                 budget_scope_filter(),
@@ -96,8 +110,8 @@ class BudgetEngine:
         rows = (
             db.query(Transaction.amount)
             .filter(
-                Transaction.date >= cycle_start,
-                Transaction.date <= cycle_end,
+                budget_date_expr() >= cycle_start,
+                budget_date_expr() <= cycle_end,
                 Transaction.is_recurring.is_(False),
                 Transaction.amount.isnot(None),
                 budget_scope_filter(),
@@ -131,8 +145,8 @@ class BudgetEngine:
         cycle_txs = (
             db.query(Transaction)
             .filter(
-                Transaction.date >= cycle_start,
-                Transaction.date <= cycle_end,
+                budget_date_expr() >= cycle_start,
+                budget_date_expr() <= cycle_end,
                 Transaction.is_recurring.is_(False),
                 Transaction.amount.isnot(None),
                 budget_scope_filter(),
@@ -146,8 +160,8 @@ class BudgetEngine:
             window_txs = (
                 db.query(Transaction)
                 .filter(
-                    Transaction.date >= window_start,
-                    Transaction.date <= ref_date,
+                    budget_date_expr() >= window_start,
+                    budget_date_expr() <= ref_date,
                     Transaction.is_recurring.is_(False),
                     Transaction.amount.isnot(None),
                     budget_scope_filter(),
@@ -188,7 +202,7 @@ class BudgetEngine:
             if is_grocery_haul or is_large_spike:
                 bulk_total += amt
             else:
-                routine_by_day[t.date] = round(routine_by_day.get(t.date, 0.0) + amt, 2)
+                routine_by_day[effective_budget_date(t)] = round(routine_by_day.get(effective_budget_date(t), 0.0) + amt, 2)
 
         # Si le cycle vient de commencer avec uniquement un gros plein de courses,
         # chercher la médiane courante sur les 30 derniers jours
@@ -197,8 +211,8 @@ class BudgetEngine:
             recent_txs = (
                 db.query(Transaction)
                 .filter(
-                    Transaction.date >= window_start,
-                    Transaction.date <= ref_date,
+                    budget_date_expr() >= window_start,
+                    budget_date_expr() <= ref_date,
                     Transaction.is_recurring.is_(False),
                     Transaction.amount.isnot(None),
                     budget_scope_filter(),
@@ -210,7 +224,7 @@ class BudgetEngine:
                 if amt <= 0:
                     continue
                 if not ((t.category == "Groceries" and amt >= 30.0) or amt >= 45.0):
-                    routine_by_day[t.date] = round(routine_by_day.get(t.date, 0.0) + amt, 2)
+                    routine_by_day[effective_budget_date(t)] = round(routine_by_day.get(effective_budget_date(t), 0.0) + amt, 2)
 
         median_daily = (
             round(float(statistics.median(routine_by_day.values())), 2)

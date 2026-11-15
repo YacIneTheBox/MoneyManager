@@ -17,7 +17,10 @@ import {
 } from 'lucide-react';
 
 export const SettingsTab: React.FC = () => {
-  const { settings, updateSettings, syncing, vaultHasPassword, refreshVaultStatus, lockVault, showNotification } = useBudget();
+  const { settings, updateSettings, syncing, vaultHasPassword, refreshVaultStatus, lockVault, showNotification, fixedBills: billList } =
+    useBudget();
+  // Si des charges sont détaillées dans « Tirelires & Charges », le total en découle
+  const billsManaged = billList.length > 0;
 
   const [bankBalance, setBankBalance] = useState('1500');
   const [income, setIncome] = useState('2000');
@@ -241,10 +244,16 @@ export const SettingsTab: React.FC = () => {
                   step="0.01"
                   value={fixedBills}
                   onChange={(e) => setFixedBills(e.target.value)}
-                  className="w-full bg-obsidian-950 border border-obsidian-750 rounded-xl px-3.5 py-2.5 text-white font-mono outline-none focus:border-gold-400"
+                  readOnly={billsManaged}
+                  aria-readonly={billsManaged}
+                  className={`w-full bg-obsidian-950 border border-obsidian-750 rounded-xl px-3.5 py-2.5 font-mono outline-none focus:border-gold-400 ${
+                    billsManaged ? 'text-slate-400 cursor-not-allowed' : 'text-white'
+                  }`}
                 />
                 <span className="text-[10px] text-slate-500 mt-1 block">
-                  Synchronisé automatiquement avec l'onglet "Tirelires &amp; Charges"
+                  {billsManaged
+                    ? `Calculé à partir de vos ${billList.length} charge(s) : modifiez-les dans Comptes & Épargne → Tirelires & Charges fixes`
+                    : 'Montant global, ou détaillez vos charges dans Comptes & Épargne → Tirelires & Charges fixes'}
                 </span>
               </div>
             </div>

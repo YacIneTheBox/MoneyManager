@@ -20,6 +20,9 @@ from sqlalchemy.orm import Session
 from app import models
 from app.database import BASE_DIR, SessionLocal, get_db, run_database_migrations
 from app.schemas import (
+    BalanceHistoryResponse,
+    BalancePoint,
+    TransactionBudgetScopeRequest,
     BankSyncProgress,
     AccountCreate,
     AccountRead,
@@ -410,7 +413,11 @@ def update_settings(payload: BudgetSettingsSchema, db: Session = Depends(get_db)
         _apply_balance_delta(db, _ensure_primary_account(db), requested_balance - budget_balance)
     row.monthly_income = payload.monthly_income
     row.savings_target_percent = payload.savings_target_percent
-    row.fixed_bills = payload.fixed_bills
+    # Si des charges sont détaillées, leur somme fait foi (le champ des paramètres peut être obsolète)
+    if db.query(func.count(models.FixedBill.id)).scalar():
+        _sync_fixed_bills_total(db)
+    else:
+        row.fixed_bills = payload.fixed_bills
     row.payday_day = max(1, min(31, int(payload.payday_day)))
     row.rollover_mode = payload.rollover_mode
     row.round_up_savings_enabled = bool(payload.round_up_savings_enabled)
@@ -479,7 +486,47 @@ def _sync_budget_balance(db: Session) -> float:
     )
     settings_row = _get_or_create_settings(db)
     settings_row.current_bank_balance = round(float(total or 0.0), 2)
+    _record_balance_snapshot(db, settings_row.current_bank_balance)
     return settings_row.current_bank_balance
+
+
+def _record_balance_snapshot(db: Session, balance: float) -> None:
+    """Mémorise le solde du jour (un relevé par jour, le dernier l'emporte). L'appelant valide."""
+    today = date.today()
+    snap = db.get(models.BalanceSnapshot, today)
+    if snap is None:
+        db.add(models.BalanceSnapshot(date=today, balance=round(balance, 2)))
+    else:
+        snap.balance = round(balance, 2)
+
+
+def _budget_outflows_by_day(db: Session, start: date, end: date) -> dict:
+    """Argent sorti des comptes du budget chaque jour : dépenses (y compris hors budget, l'argent
+    est bien parti) et virements vers des comptes hors budget, moins les virements entrants."""
+    budget_ids = {
+        a.id for a in db.query(models.Account.id).filter(models.Account.include_in_budget.is_(True)).all()
+    }
+    out: dict = {}
+    rows = (
+        db.query(models.Transaction.date, models.Transaction.amount, models.Transaction.account_id)
+        .filter(models.Transaction.date >= start, models.Transaction.date <= end)
+        .all()
+    )
+    for d, amount, account_id in rows:
+        if account_id is None or account_id in budget_ids:
+            out[d] = out.get(d, 0.0) + abs(float(amount))
+    transfers = (
+        db.query(models.AccountTransfer)
+        .filter(models.AccountTransfer.date >= start, models.AccountTransfer.date <= end)
+        .all()
+    )
+    for t in transfers:
+        from_budget, to_budget = t.from_account_id in budget_ids, t.to_account_id in budget_ids
+        if from_budget and not to_budget:
+            out[t.date] = out.get(t.date, 0.0) + float(t.amount)
+        elif to_budget and not from_budget:
+            out[t.date] = out.get(t.date, 0.0) - float(t.amount)
+    return out
 
 
 def _resolve_account(db: Session, account_id: Optional[int], for_write: bool = True) -> models.Account:
@@ -644,6 +691,56 @@ def get_net_worth_summary(db: Session = Depends(get_db)):
             for t, v in sorted(by_type.items(), key=lambda kv: -kv[1]["total"])
         ],
         accounts=[_account_read(db, a) for a in accounts],
+    )
+
+
+@app.get("/accounts/balance-history", response_model=BalanceHistoryResponse)
+def get_balance_history(db: Session = Depends(get_db)):
+    """
+    Solde des comptes du budget sur le cycle de paie en cours, jour par jour, puis projection
+    jusqu'à la prochaine paie au rythme de dépense réel.
+    Les jours sans relevé sont reconstitués à rebours : solde de fin de journée = solde du
+    lendemain + l'argent sorti le lendemain. Un relevé réel (remboursement, correction) fait foi.
+    """
+    today = date.today()
+    settings_row = _get_or_create_settings(db)
+    current = _sync_budget_balance(db)  # enregistre aussi le relevé du jour
+    db.commit()
+
+    cycle_start, cycle_end = BudgetEngine.get_payday_cycle_bounds(today, settings_row.payday_day)
+    outflows = _budget_outflows_by_day(db, cycle_start, today)
+    snapshots = {
+        s.date: s.balance
+        for s in db.query(models.BalanceSnapshot)
+        .filter(models.BalanceSnapshot.date >= cycle_start, models.BalanceSnapshot.date <= today)
+        .all()
+    }
+
+    points: List[BalancePoint] = []
+    balance = current
+    day = today
+    while day >= cycle_start:
+        recorded = day in snapshots
+        if recorded:
+            balance = snapshots[day]
+        points.append(BalancePoint(date=day, balance=round(balance, 2), recorded=recorded))
+        balance += outflows.get(day, 0.0)  # solde de la veille au soir
+        day -= timedelta(days=1)
+    points.reverse()
+
+    pace = BudgetEngine.get_daily_burn_rate_stats(db, today, settings_row.payday_day)["smart_burn_rate"]
+    pace = round(max(0.0, float(pace)), 2)
+    projection = [
+        BalancePoint(date=today + timedelta(days=k), balance=round(current - pace * k, 2))
+        for k in range((cycle_end - today).days + 1)
+    ]
+    return BalanceHistoryResponse(
+        cycle_start=cycle_start,
+        cycle_end=cycle_end,
+        today=today,
+        points=points,
+        projection=projection,
+        daily_pace=pace,
     )
 
 
@@ -1387,6 +1484,12 @@ def delete_fixed_bill(bill_id: int, db: Session = Depends(get_db)):
     db.delete(bill)
     db.commit()
     new_total = _sync_fixed_bills_total(db)
+    if new_total is None:
+        # Plus aucune charge : le budget ne doit plus rien déduire (et non garder l'ancien total)
+        settings_row = _get_or_create_settings(db)
+        settings_row.fixed_bills = 0.0
+        db.commit()
+        new_total = 0.0
     return {"status": "deleted", "id": bill_id, "fixed_bills_total": new_total}
 
 
@@ -2170,6 +2273,38 @@ def list_transactions(
     if month is not None:
         query = query.filter(extract("month", models.Transaction.date) == month)
     return query.order_by(models.Transaction.date.desc(), models.Transaction.id.desc()).all()
+
+
+@app.put("/transactions/{tx_id}/budget-scope", response_model=TransactionRead)
+def set_transaction_budget_scope(
+    tx_id: int,
+    payload: TransactionBudgetScopeRequest,
+    db: Session = Depends(get_db),
+):
+    """
+    Change le cycle budgétaire auquel une opération est rattachée, sans la supprimer ni
+    modifier sa date réelle ou le solde du compte :
+    - normal : compte dans le cycle de sa date ;
+    - excluded : hors budget (compte dans aucun cycle) ;
+    - previous_cycle / next_cycle : compte dans le cycle de paie précédent / suivant.
+    """
+    tx = db.query(models.Transaction).filter(models.Transaction.id == tx_id).first()
+    if not tx:
+        raise HTTPException(status_code=404, detail="Transaction introuvable")
+
+    tx.exclude_from_budget = payload.mode == "excluded"
+    if payload.mode in ("previous_cycle", "next_cycle"):
+        payday = _get_or_create_settings(db).payday_day
+        cycle_start, cycle_end = BudgetEngine.get_payday_cycle_bounds(tx.date, payday)
+        # Un jour du cycle voisin : le dernier du précédent, ou le premier du suivant
+        tx.budget_date = (
+            cycle_start - timedelta(days=1) if payload.mode == "previous_cycle" else cycle_end + timedelta(days=1)
+        )
+    else:
+        tx.budget_date = None
+    db.commit()
+    db.refresh(tx)
+    return tx
 
 
 @app.patch("/transactions/{tx_id}", response_model=TransactionRead)

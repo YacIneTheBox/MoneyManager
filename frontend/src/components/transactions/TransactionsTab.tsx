@@ -5,6 +5,8 @@ import { api } from '../../services/api';
 import { CATEGORIES, CategoryType, IngestionPreviewResponse, Transaction } from '../../types';
 import { IngestionPreviewModal } from './IngestionPreviewModal';
 import { MerchantRulesModal } from './MerchantRulesModal';
+import { BudgetScopeMenu } from './BudgetScopeMenu';
+import { budgetScopeBadge } from './budgetScope';
 import {
   UploadCloud,
   FileText,
@@ -19,7 +21,8 @@ import {
 } from 'lucide-react';
 
 export const TransactionsTab: React.FC = () => {
-  const { transactions, refreshAll, syncBudget, showNotification, accounts, deleteTransactionWithUndo } = useBudget();
+  const { transactions, refreshAll, syncBudget, showNotification, accounts, deleteTransactionWithUndo, setBudgetScope } =
+    useBudget();
   const multiAccount = accounts.length > 1;
   const primaryId = accounts.find((a) => a.is_primary)?.id ?? null;
   const accountLabel = (id: number | null) =>
@@ -272,7 +275,17 @@ export const TransactionsTab: React.FC = () => {
                         </div>
                       ) : (
                         <>
-                          <span className="font-semibold text-slate-200">{tx.clean_merchant}</span>
+                          <span className={`font-semibold ${tx.exclude_from_budget ? 'text-slate-400' : 'text-slate-200'}`}>
+                            {tx.clean_merchant}
+                          </span>
+                          {budgetScopeBadge(tx) && (
+                            <span
+                              className="ml-2 inline-block px-1.5 py-0.5 rounded-md bg-gold-400/10 border border-gold-400/25 text-gold-300 text-[10px] font-semibold align-middle"
+                              title="Portée budgétaire modifiée : le solde et l'historique ne changent pas"
+                            >
+                              {budgetScopeBadge(tx)}
+                            </span>
+                          )}
                           {multiAccount && (
                             <span className="block text-[10px] text-slate-500 font-mono">
                               {accountLabel(tx.account_id)}
@@ -337,7 +350,8 @@ export const TransactionsTab: React.FC = () => {
                           </button>
                         </div>
                       ) : (
-                        <div className="flex items-center justify-end gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition">
+                        <div className="flex items-center justify-end gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 has-[[aria-expanded=true]]:opacity-100 transition">
+                          <BudgetScopeMenu tx={tx} onSelect={(mode) => setBudgetScope(tx, mode)} />
                           <button
                             onClick={() => startEdit(tx)}
                             title="Modifier l'opération"

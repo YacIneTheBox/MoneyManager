@@ -258,6 +258,17 @@ class TransactionRead(BaseModel):
     category: str
     is_recurring: bool
     account_id: Optional[int] = None
+    exclude_from_budget: bool = False
+    budget_date: Optional[date] = None
+
+
+BudgetScopeMode = Literal["normal", "excluded", "previous_cycle", "next_cycle"]
+
+
+class TransactionBudgetScopeRequest(BaseModel):
+    """normal = cycle de sa date ; excluded = hors budget ; previous/next_cycle = cycle voisin."""
+
+    mode: BudgetScopeMode
 
 
 class TransactionUpdate(BaseModel):
@@ -504,6 +515,22 @@ class BankSyncResult(BaseModel):
     skipped_count: int = 0
     accounts_updated: int = 0
     error: Optional[str] = None
+
+
+class BalancePoint(BaseModel):
+    date: date
+    balance: float
+    # True = solde réellement relevé ce jour-là ; False = reconstitué à partir des opérations
+    recorded: bool = False
+
+
+class BalanceHistoryResponse(BaseModel):
+    cycle_start: date
+    cycle_end: date
+    today: date
+    points: List[BalancePoint]
+    projection: List[BalancePoint]
+    daily_pace: float
 
 
 class BankSyncProgress(BaseModel):

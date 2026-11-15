@@ -115,7 +115,13 @@ export interface Transaction {
   category: CategoryType;
   is_recurring: boolean;
   account_id: number | null;
+  /** Hors budget : gardée dans l'historique et le solde, comptée dans aucun cycle */
+  exclude_from_budget: boolean;
+  /** Date utilisée pour le cycle budgétaire si l'opération est rattachée à un autre cycle */
+  budget_date: string | null;
 }
+
+export type BudgetScopeMode = 'normal' | 'excluded' | 'previous_cycle' | 'next_cycle';
 
 export type AccountType =
   | 'checking'
@@ -182,6 +188,22 @@ export interface BankConnection {
   last_sync_at: string | null;
   last_error: string | null;
   account_ids: number[];
+}
+
+export interface BalancePoint {
+  date: string;
+  balance: number;
+  /** true = solde réellement relevé ce jour-là ; false = reconstitué à partir des opérations */
+  recorded: boolean;
+}
+
+export interface BalanceHistory {
+  cycle_start: string;
+  cycle_end: string;
+  today: string;
+  points: BalancePoint[];
+  projection: BalancePoint[];
+  daily_pace: number;
 }
 
 export interface BankSyncProgress {
