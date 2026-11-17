@@ -9,8 +9,8 @@ python-multipart>=0.0.9
 pypdf>=4.0.0
 pillow>=10.0.0
 alembic>=1.13.0
-sqlcipher3-binary>=0.5.4
+# Chiffrement SQLCipher (même module « sqlcipher3 », bases compatibles entre systèmes) :
+# paquet historique sous Linux, distribution précompilée pour Windows et macOS
+sqlcipher3-binary>=0.5.4; sys_platform == "linux"
+sqlcipher3-wheels>=0.5.7; sys_platform != "linux"
 pyjwt[crypto]>=2.8.0
-pytest>=8.0.0
-pytest-asyncio>=0.23.0
-

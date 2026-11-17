@@ -214,14 +214,6 @@ export const api = {
   },
 
   // Calcul du budget & Synchro calendrier
-  async calculateBudget(req: BudgetCalculationRequest): Promise<BudgetCalculationResponse> {
-    const res = await apiFetch('/budget/calculate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(req),
-    });
-    return handleResponse<BudgetCalculationResponse>(res);
-  },
 
   async syncCalendarBudget(req: BudgetCalculationRequest): Promise<CalendarBudgetSyncResponse> {
     const res = await apiFetch('/budget/sync-calendar', {
@@ -366,14 +358,6 @@ export const api = {
     return handleResponse<CalendarEvent>(res);
   },
 
-  async updateCalendarEvent(id: number, patch: Partial<CalendarEvent>): Promise<CalendarEvent> {
-    const res = await apiFetch(`/calendar/events/${id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(patch),
-    });
-    return handleResponse<CalendarEvent>(res);
-  },
 
   async deleteCalendarEvent(id: number): Promise<{ status: string; id: number }> {
     const res = await apiFetch(`/calendar/events/${id}`, {
@@ -578,10 +562,6 @@ export const api = {
     return handleResponse<{ connection_id: number; auth_url: string; opened_in_browser: boolean }>(res);
   },
 
-  async syncBankConnection(id: number): Promise<BankSyncResult> {
-    const res = await apiFetch(`/bank/connections/${id}/sync`, { method: 'POST' });
-    return handleResponse<BankSyncResult>(res);
-  },
 
   /** Lance la synchronisation en arrière-plan (suivre l'avancement avec getBankSyncProgress) */
   async getBalanceHistory(): Promise<BalanceHistory> {

@@ -47,3 +47,12 @@ frontend/src-tauri/gen/
 
 # Dépendances Node
 node_modules/
+
+# Données et documents personnels (jamais versionnés)
+my_calendar.ics
+roadmapMoneyProject.pdf
+*.backup.db
+*-backup.db
+
+# Sorties d'outils d'analyse
+graphify-out/

@@ -37,7 +37,13 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["tkinter", "matplotlib", "scipy"],
+    # Bibliothèques présentes dans l'environnement mais jamais utilisées par le moteur :
+    # les embarquer alourdit le binaire, décompressé à chaque lancement.
+    excludes=[
+        "tkinter", "matplotlib", "scipy", "numpy", "pandas", "IPython",
+        "weasyprint", "fontTools", "zopfli", "brotli", "brotlicffi", "pydyf", "tinycss2", "cssselect2",
+        "pytest", "_pytest", "pluggy", "pytest_asyncio",
+    ],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
     cipher=block_cipher,

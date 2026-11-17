@@ -92,8 +92,8 @@ source .venv/bin/activate
 ### 2. Installer les dépendances (Backend & Frontend)
 
 ```bash
-# Dépendances Python
-pip install -r requirements.txt
+# Dépendances Python (application + outils de test et de packaging)
+pip install -r requirements-dev.txt
 
 # Dépendances Frontend (React + Vite + TypeScript)
 cd frontend
@@ -164,14 +164,14 @@ MoneyManager/
 │   ├── vite.config.ts           # Configuration Vite et proxy API
 │   ├── tailwind.config.js       # Palette Obsidian & Or, typographies
 │   ├── index.html               # Modèle HTML racine
-│   └── index.legacy.html        # Sauvegarde d'archive du frontend monolithique initial
 ├── tests/
 │   ├── conftest.py              # Fixtures pytest et base de test en mémoire
 │   ├── test_api.py              # Tests des endpoints HTTP FastAPI
 │   ├── test_calculator.py       # Tests du moteur de calcul budgétaire
 │   └── test_ingestion.py        # Tests d'ingestion et de filtrage
 ├── pytest.ini                   # Configuration pytest
-├── requirements.txt             # Dépendances Python du projet
+├── requirements.txt             # Dépendances Python de l'application
+├── requirements-dev.txt         # + pytest et PyInstaller (développement)
 └── README.md                    # Documentation complète du projet
 ```
 
@@ -210,6 +210,23 @@ MoneyManager/
 ./packaging/build_desktop.sh
 # Installeurs générés dans frontend/src-tauri/target/release/bundle/ (.deb, .AppImage, .rpm)
 ```
+
+### Windows et macOS (GitHub Actions)
+
+Les versions Windows (`.msi`, `.exe`) et macOS (`.dmg`, Apple Silicon) se compilent sur GitHub,
+via le workflow `.github/workflows/release.yml` (tests, puis compilation sur les 3 systèmes) :
+
+- **Compilation de test** : onglet *Actions* → *Compiler l'application* → *Run workflow*.
+  Les installeurs sont dans les *Artifacts* en bas de la page de l'exécution.
+- **Publication d'une version** : mettre à jour `"version"` dans `frontend/src-tauri/tauri.conf.json`
+  (et `Cargo.toml`), commiter, puis :
+  ```bash
+  git tag v0.8.0 && git push origin v0.8.0
+  ```
+  Une Release GitHub en brouillon est créée avec tous les installeurs ; relisez-la puis publiez-la.
+
+Les applications ne sont pas signées : Windows affiche « éditeur inconnu » (*Informations
+complémentaires* → *Exécuter quand même*) et macOS demande un *clic droit → Ouvrir* au premier lancement.
 
 ---
 

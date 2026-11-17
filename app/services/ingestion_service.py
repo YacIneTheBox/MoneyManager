@@ -5,6 +5,7 @@ import io
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import unicodedata
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -20,6 +21,10 @@ from app.services.llm_client import (
     extract_amount_from_text,
     extract_date_from_text,
 )
+
+# Sous Windows, le moteur n'a pas de console : sans ce drapeau, chaque outil externe
+# (pdftotext, pdftoppm, tesseract) ferait apparaître une fenêtre noire.
+_NO_CONSOLE = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
 
 DATE_Headers = {"date", "date operation", "date opération", "date op", "transaction date", "jour"}
 LABEL_Headers = {
@@ -296,14 +301,20 @@ class IngestionService:
         db: Session,
         ref_date: Optional[date] = None,
         llm_model: Optional[str] = None,
+        existing_sigs: Optional[Set[Tuple[date, float, str]]] = None,
+        rules: Optional[List[models.MerchantRule]] = None,
     ) -> List[PreviewTransactionItem]:
         """
         Prépare, filtre et classifie une liste de transactions candidates (avec détection des doublons
         et signalement des lignes suspectes) pour prévisualisation avant enregistrement.
+        `existing_sigs` et `rules` peuvent être fournis par un appelant qui traite les opérations
+        une à une (synchronisation bancaire) pour ne pas relire toute la base à chaque appel.
         """
         today = ref_date or date.today()
-        rules = db.query(models.MerchantRule).all()
-        existing_sigs = get_existing_signatures(db)
+        if rules is None:
+            rules = db.query(models.MerchantRule).all()
+        if existing_sigs is None:
+            existing_sigs = get_existing_signatures(db)
         seen_in_batch: Set[Tuple[date, float, str]] = set()
         preview_list: List[PreviewTransactionItem] = []
 
@@ -554,6 +565,7 @@ class IngestionService:
                 capture_output=True,
                 timeout=15,
                 check=False,
+                **_NO_CONSOLE,
             )
             if proc.returncode == 0 and proc.stdout:
                 extracted_text = _decode_bytes(proc.stdout)
@@ -621,6 +633,7 @@ class IngestionService:
                     capture_output=True,
                     timeout=20,
                     check=False,
+                    **_NO_CONSOLE,
                 )
                 page_files = sorted(glob.glob(f"{out_prefix}*.png"))
                 all_vision_items: List[Dict[str, Any]] = []
@@ -755,6 +768,7 @@ class IngestionService:
                     capture_output=True,
                     timeout=20,
                     check=False,
+                    **_NO_CONSOLE,
                 )
                 if proc.returncode != 0:
                     continue

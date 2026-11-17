@@ -37,6 +37,5 @@ else
     echo "NOTE : Le binaire autonome 'dist/aura-engine' est prêt !"
     echo "Pour compiler en plus l'installeur Tauri (.deb / .AppImage), installez Rust :"
     echo "  sudo pacman -S rust webkit2gtk-4.1   (Manjaro / Arch)"
-    echo "ou utilisez immédiatement le lanceur natif : ./scripts/run_desktop.py"
     echo "------------------------------------------------------------------"
 fi

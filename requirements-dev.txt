@@ -1,0 +1,5 @@
+# Dépendances de développement et de test (non embarquées dans l'application)
+-r requirements.txt
+pytest>=8.0.0
+pytest-asyncio>=0.23.0
+pyinstaller>=6.0

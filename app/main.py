@@ -1093,6 +1093,9 @@ async def _sync_bank_connection(
     # Une même enseigne revient souvent (20 passages chez le même commerçant) : on réutilise
     # sa classification au lieu de réinterroger l'IA pour chaque opération.
     memo: dict[str, dict] = {}
+    # Chargés une seule fois pour toute la synchronisation (et non à chaque opération)
+    existing_sigs = get_existing_signatures(db)
+    merchant_rules = db.query(models.MerchantRule).all()
     for account, item in to_classify:
         if progress:
             progress.done += 1
@@ -1111,6 +1114,8 @@ async def _sync_bank_connection(
             db=db,
             ref_date=today,
             llm_model=settings_row.preferred_llm_model,
+            existing_sigs=existing_sigs,
+            rules=merchant_rules,
         )
         if not previews:
             result.skipped_count += 1

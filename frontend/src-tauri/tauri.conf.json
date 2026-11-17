@@ -39,6 +39,15 @@
       "icons/icon.ico"
     ],
     "category": "Finance",
-    "shortDescription": "Budget dynamique et coffre-fort local"
+    "shortDescription": "Budget dynamique et coffre-fort local",
+    "macOS": {
+      "signingIdentity": "-",
+      "minimumSystemVersion": "11.0"
+    },
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      }
+    }
   }
 }
