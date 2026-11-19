@@ -2,6 +2,7 @@ import {
   BankConfig,
   BankConnection,
   BankInstitution,
+  AssistantAnswer,
   BalanceHistory,
   BankSyncProgress,
   BudgetScopeMode,
@@ -72,7 +73,7 @@ export function setVaultToken(token: string | null): void {
 // (classification opération par opération) disposent d'un délai beaucoup plus long.
 const DEFAULT_TIMEOUT_MS = 30_000;
 const SLOW_TIMEOUT_MS = 10 * 60_000;
-const SLOW_PATHS = ['/transactions/ingest', '/transactions/classify', '/budget/sync-calendar', '/bank/', '/ai/test'];
+const SLOW_PATHS = ['/transactions/ingest', '/transactions/classify', '/budget/sync-calendar', '/bank/', '/ai/test', '/assistant/'];
 
 async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers || {});
@@ -564,6 +565,15 @@ export const api = {
 
 
   /** Lance la synchronisation en arrière-plan (suivre l'avancement avec getBankSyncProgress) */
+  async askAssistant(question: string): Promise<AssistantAnswer> {
+    const res = await apiFetch('/assistant/ask', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question }),
+    });
+    return handleResponse<AssistantAnswer>(res);
+  },
+
   async getBalanceHistory(): Promise<BalanceHistory> {
     const res = await apiFetch('/accounts/balance-history');
     return handleResponse<BalanceHistory>(res);

@@ -25,6 +25,7 @@ export default defineConfig({
       '/accounts': 'http://127.0.0.1:8000',
       '/bank': 'http://127.0.0.1:8000',
       '/ai': 'http://127.0.0.1:8000',
+      '/assistant': 'http://127.0.0.1:8000',
     },
   },
   build: {

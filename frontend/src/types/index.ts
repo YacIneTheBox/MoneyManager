@@ -190,6 +190,37 @@ export interface BankConnection {
   account_ids: number[];
 }
 
+export type AssistantIntent =
+  | 'spending'
+  | 'balance'
+  | 'allowance_today'
+  | 'daily_target'
+  | 'projection'
+  | 'purchase'
+  | 'unknown';
+
+export interface AssistantAnswer {
+  intent: AssistantIntent;
+  /** rules = compris par les règles intégrées ; ai = compris par l'IA ; none = non compris */
+  source: 'rules' | 'ai' | 'none';
+  understood: string;
+  value: number | null;
+  /** Unité affichée après le montant (« / jour »), vide sinon */
+  value_suffix: string;
+  /** Verdict d'un achat envisagé */
+  verdict: 'comfortable' | 'tight' | 'danger' | null;
+  answer: string;
+  details: string[];
+  transaction_count: number;
+  transaction_ids: number[];
+  period_start: string | null;
+  period_end: string | null;
+  target_date: string | null;
+  daily_pace: number | null;
+  event_reserves: number;
+  suggestions: string[];
+}
+
 export interface BalancePoint {
   date: string;
   balance: number;

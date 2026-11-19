@@ -20,6 +20,8 @@ from sqlalchemy.orm import Session
 from app import models
 from app.database import BASE_DIR, SessionLocal, get_db, run_database_migrations
 from app.schemas import (
+    AssistantAnswer,
+    AssistantAskRequest,
     BalanceHistoryResponse,
     BalancePoint,
     TransactionBudgetScopeRequest,
@@ -84,7 +86,7 @@ from app.services.auth_service import (
     vault_sessions,
     verify_vault_password,
 )
-from app.services import bank_sync
+from app.services import assistant, bank_sync
 from app.services.bank_sync import BankProviderError
 from app.services.calculator import BudgetEngine
 from app.services.calendar_service import CalendarService
@@ -691,6 +693,141 @@ def get_net_worth_summary(db: Session = Depends(get_db)):
             for t, v in sorted(by_type.items(), key=lambda kv: -kv[1]["total"])
         ],
         accounts=[_account_read(db, a) for a in accounts],
+    )
+
+
+@app.post("/assistant/ask", response_model=AssistantAnswer)
+async def assistant_ask(payload: AssistantAskRequest, db: Session = Depends(get_db)):
+    """
+    « Demander à Aura » : la question est comprise par des règles (ou, à défaut, par l'IA, qui ne
+    reçoit QUE la question), puis la réponse est calculée par le moteur budgétaire.
+    """
+    today = date.today()
+    settings_row = _get_or_create_settings(db)
+    cycle_start, cycle_end = BudgetEngine.get_payday_cycle_bounds(today, settings_row.payday_day)
+
+    query = assistant.parse_question_rules(payload.question, today, cycle_start, cycle_end)
+    source = "rules"
+    if query.intent == "unknown":
+        source = "none"
+        try:
+            model = await llm_service._resolve_text_model(settings_row.preferred_llm_model)
+            raw = await llm_service._generate_json(
+                assistant.build_ai_prompt(payload.question, today, cycle_start, cycle_end), model=model, timeout=30.0
+            )
+            ai_query = assistant.validate_ai_query(raw, today, cycle_end)
+            if ai_query and ai_query.intent != "unknown":
+                query, source = ai_query, "ai"
+        except Exception:
+            pass  # IA indisponible ou réponse inexploitable : on reste sur « non compris »
+
+    if query.intent == "unknown":
+        return AssistantAnswer(
+            intent="unknown",
+            source="none",
+            understood=assistant.understood_label(query, today),
+            answer="Je n'ai pas compris cette question. Je peux te donner ton solde, ce que tu peux "
+            "dépenser, tes dépenses sur une période, ton solde futur, ou te dire si un achat passe. Par exemple :",
+            suggestions=assistant.SUGGESTIONS,
+        )
+
+    understood = assistant.understood_label(query, today)
+    common = dict(intent=query.intent, source=source, understood=understood)
+
+    if query.intent == "spending":
+        result = assistant.compute_spending(db, query)
+        text, details = assistant.spending_answer(result, query, today)
+        return AssistantAnswer(
+            **common, value=assistant.spending_value(result, query) if result.count else 0.0,
+            value_suffix=" / jour" if query.mode == "average" else "", answer=text, details=details,
+            transaction_count=result.count, transaction_ids=result.ids,
+            period_start=query.start, period_end=query.end,
+        )
+
+    balance = _sync_budget_balance(db)
+
+    if query.intent == "balance":
+        accounts = (
+            db.query(models.Account)
+            .filter(models.Account.include_in_budget.is_(True), models.Account.is_archived.is_(False))
+            .order_by(models.Account.id.asc())
+            .all()
+        )
+        details = [f"{a.name} : {assistant.eur(a.balance)}" for a in accounts] if len(accounts) > 1 else []
+        details.append(assistant._sentence(f"Prochaine paie : {assistant.day_label(cycle_end + timedelta(days=1), today)}"))
+        return AssistantAnswer(
+            **common, value=round(balance, 2), answer=f"Tu as {assistant.eur(balance)} sur tes comptes du budget.",
+            details=details,
+        )
+
+    def dashboard_daily_limit() -> float:
+        # Même calcul que « Dotation du jour » sur le tableau de bord
+        budget_req, round_up_sav, _ = _build_current_budget_request(settings_row, today, db)
+        return BudgetEngine.calculate_daily_limit(
+            budget_req, ref_date=today, round_up_savings=round_up_sav,
+            burn_stats=BudgetEngine.get_daily_burn_rate_stats(db, today, settings_row.payday_day),
+        ).daily_liquid_limit
+
+    if query.intent == "allowance_today":
+        limit = dashboard_daily_limit()
+        spent_today = sum(
+            float(t.amount)
+            for t in db.query(models.Transaction).filter(models.Transaction.exclude_from_budget.is_(False)).all()
+            if (t.budget_date or t.date) == today
+        )
+        left = round(max(0.0, limit - spent_today), 2)
+        text = (
+            f"Il te reste {assistant.eur(left)} à dépenser aujourd'hui."
+            if limit - spent_today >= 0
+            else f"Tu as dépassé ton budget du jour de {assistant.eur(spent_today - limit)}."
+        )
+        return AssistantAnswer(
+            **common, value=left, answer=text,
+            details=[
+                f"Budget du jour : {assistant.eur(limit)} (protège ton épargne et tes factures).",
+                f"Déjà dépensé aujourd'hui : {assistant.eur(spent_today)}.",
+            ],
+        )
+
+    if query.intent == "purchase":
+        if not query.amount:
+            return AssistantAnswer(
+                **common, answer="Indique le prix pour que je vérifie, par exemple : « est-ce que je peux m'acheter une veste à 90 € ? »",
+            )
+        check = check_purchase_affordability(
+            PurchaseCheckRequest(item_name=query.item or "Achat", amount=query.amount), db
+        )
+        text, details = assistant.purchase_answer(check, query.item)
+        return AssistantAnswer(
+            **common, value=round(check.new_daily_limit, 2), value_suffix=" / jour après l'achat",
+            verdict=check.verdict, answer=text, details=details,
+        )
+
+    ctx = assistant.BudgetContext(
+        balance=balance,
+        monthly_income=settings_row.monthly_income,
+        savings_target_percent=settings_row.savings_target_percent,
+        fixed_bills=settings_row.fixed_bills,
+        payday_day=settings_row.payday_day,
+    )
+    events = calendar_service.extract_cycle_events(today, query.target_date, db)
+    reserves = round(sum(float(ev.estimated_cost) for ev in events if ev.date >= today), 2)
+    pred = assistant.compute_projection(db, ctx, query.target_date, today, reserves)
+
+    if query.intent == "projection":
+        value, text, details = assistant.projection_answer(pred, query.target_date, today, reserves, ctx)
+        suffix = ""
+    else:
+        # Sans objectif chiffré jusqu'à la paie : la réponse est la dotation du tableau de bord
+        default_goal = not query.target_amount and query.target_date == cycle_end
+        value, text, details = assistant.daily_target_answer(
+            ctx, query, today, reserves, pred.paydays_crossed, pred.real_daily_burn_rate,
+            dotation=dashboard_daily_limit() if default_goal else None,
+        )
+        suffix = " / jour" if query.scope == "day" else ""
+    return AssistantAnswer(
+        **common, value=value, value_suffix=suffix, answer=text, details=details,
+        target_date=query.target_date, daily_pace=pred.real_daily_burn_rate, event_reserves=reserves,
     )
 
 

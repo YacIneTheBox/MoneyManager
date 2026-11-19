@@ -13,6 +13,7 @@ import { AccountsTab } from './components/accounts/AccountsTab';
 import { Toast } from './components/common/Toast';
 import { ConfirmProvider } from './components/common/ConfirmDialog';
 import { QuickAddDialog } from './components/common/QuickAddDialog';
+import { AssistantPanel } from './components/assistant/AssistantPanel';
 import { VaultLockModal } from './components/auth/VaultLockModal';
 
 const StartupScreen: React.FC<{ unreachable: boolean; onRetry: () => void }> = ({ unreachable, onRetry }) => (
@@ -87,6 +88,7 @@ export const AppContent: React.FC = () => {
       </main>
 
       <QuickAddDialog />
+      <AssistantPanel />
       <Toast />
     </div>
   );

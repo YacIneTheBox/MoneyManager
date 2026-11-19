@@ -517,6 +517,39 @@ class BankSyncResult(BaseModel):
     error: Optional[str] = None
 
 
+class AssistantAskRequest(BaseModel):
+    question: str = Field(..., max_length=300)
+
+    @field_validator("question")
+    @classmethod
+    def not_blank(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("La question est vide.")
+        return v.strip()
+
+
+class AssistantAnswer(BaseModel):
+    intent: Literal["spending", "balance", "allowance_today", "daily_target", "projection", "purchase", "unknown"]
+    # rules = compris par les règles intégrées ; ai = compris par l'IA ; none = non compris
+    source: Literal["rules", "ai", "none"]
+    understood: str
+    value: Optional[float] = None
+    # Unité affichée après le montant (« / jour »), vide sinon
+    value_suffix: str = ""
+    # comfortable / tight / danger pour un achat envisagé
+    verdict: Optional[str] = None
+    answer: str
+    details: List[str] = []
+    transaction_count: int = 0
+    transaction_ids: List[int] = []
+    period_start: Optional[date] = None
+    period_end: Optional[date] = None
+    target_date: Optional[date] = None
+    daily_pace: Optional[float] = None
+    event_reserves: float = 0.0
+    suggestions: List[str] = []
+
+
 class BalancePoint(BaseModel):
     date: date
     balance: float

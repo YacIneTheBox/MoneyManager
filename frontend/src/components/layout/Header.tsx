@@ -1,6 +1,7 @@
 import React from 'react';
 import { useBudget } from '../../context/BudgetContext';
-import { Lock, RefreshCw, ShieldCheck, Zap } from 'lucide-react';
+import { Lock, RefreshCw, ShieldCheck, Sparkles, Zap } from 'lucide-react';
+import { openAssistant } from '../assistant/assistantEvents';
 
 export const Header: React.FC = () => {
   const { budget, syncing, syncBudget, vaultHasPassword, lockVault } = useBudget();
@@ -36,6 +37,15 @@ export const Header: React.FC = () => {
 
         {/* Sync & Vault Controls */}
         <div className="flex items-center gap-2 sm:gap-3">
+          <button
+            onClick={openAssistant}
+            title="Poser une question sur ton budget (Ctrl+K)"
+            className="text-[11px] px-2.5 py-1.5 rounded-lg bg-gold-400/10 hover:bg-gold-400/20 text-gold-300 border border-gold-400/30 flex items-center gap-1.5 transition"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-gold-400" />
+            <span className="font-semibold">Demander à Aura</span>
+            <kbd className="hidden md:inline font-mono text-[10px] text-gold-400/70 ml-0.5">Ctrl K</kbd>
+          </button>
           {vaultHasPassword && (
             <button
               onClick={() => lockVault()}
