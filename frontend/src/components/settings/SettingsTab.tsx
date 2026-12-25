@@ -3,6 +3,7 @@ import { useBudget } from '../../context/BudgetContext';
 import { api } from '../../services/api';
 import { RolloverMode } from '../../types';
 import { AIProviderCard } from './AIProviderCard';
+import { BackupCard } from './BackupCard';
 import {
   Settings as SettingsIcon,
   Save,
@@ -500,6 +501,30 @@ export const SettingsTab: React.FC = () => {
                 />
               </div>
             </div>
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-b border-obsidian-800 pb-4">
+              <div>
+                <span className="text-slate-200 font-semibold block">Verrouillage automatique sur inactivité</span>
+                <span className="text-[11px] text-slate-400">
+                  Verrouille automatiquement le coffre-fort lorsque l'application reste inactive.
+                </span>
+              </div>
+              <select
+                value={settings?.auto_lock_minutes ?? 0}
+                onChange={(e) => {
+                  if (settings) {
+                    void updateSettings({ ...settings, auto_lock_minutes: Number(e.target.value) });
+                  }
+                }}
+                className="bg-obsidian-950 border border-obsidian-750 rounded-xl px-3 py-2 text-xs font-semibold text-white outline-none focus:border-gold-400"
+              >
+                <option value={0}>Désactivé</option>
+                <option value={2}>Après 2 minutes</option>
+                <option value={5}>Après 5 minutes</option>
+                <option value={15}>Après 15 minutes</option>
+                <option value={30}>Après 30 minutes</option>
+              </select>
+            </div>
+
             <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
               <button
                 type="button"
@@ -523,6 +548,9 @@ export const SettingsTab: React.FC = () => {
           </form>
         )}
       </div>
+
+      {/* SAUVEGARDE, EXPORT & CLÉ DE CHIFFREMENT */}
+      <BackupCard />
     </div>
   );
 };

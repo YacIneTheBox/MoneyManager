@@ -264,7 +264,7 @@ def test_start_sync_runs_in_background_and_reports_progress(client, fake_bank, d
 
     conn_id = _connect(client, fake_bank)
 
-    async def run_with_test_db(connection_id, progress):
+    async def run_with_test_db(connection_id, progress, profile_id=None):
         conn = db_session.query(models.BankConnection).filter_by(id=connection_id).one()
         progress.result = await main_module._sync_bank_connection(db_session, conn, progress)
         progress.status = "done"
@@ -315,3 +315,142 @@ def test_sync_asks_ai_once_per_merchant(client, fake_bank, monkeypatch):
     assert len(calls) == 1  # les 4 suivantes réutilisent la classification du commerçant
     cats = {t["category"] for t in client.get("/transactions").json() if t["clean_merchant"] == "Zxq Techno"}
     assert cats == {"Shopping"}
+
+
+def test_bank_redirect_url_preserves_trailing_slash_and_allows_https(client):
+    res = client.put("/bank/config", json={"redirect_url": "https://localhost/bank/callback/"})
+    assert res.status_code == 200
+    assert res.json()["redirect_url"] == "https://localhost/bank/callback/"
+    assert res.json()["recommended_https_redirect_url"] == "https://localhost/bank/callback"
+    assert client.put("/bank/config", json={"redirect_url": "http://evil.example.com/cb"}).status_code == 422
+
+
+def test_bank_config_test_endpoint_ok_and_error(client, fake_bank, monkeypatch):
+    # Par défaut http:// -> ok mais avec avertissement Restricted production HTTPS
+    res_http = client.post("/bank/config/test", json={"country": "FR"})
+    assert res_http.status_code == 200
+    body_http = res_http.json()
+    assert body_http["ok"] is True
+    assert body_http["institutions_count"] == 1
+    assert body_http["redirect_is_https"] is False
+    assert len(body_http["warnings"]) == 1
+
+    # En HTTPS -> aucun avertissement
+    client.put("/bank/config", json={"redirect_url": "https://localhost/bank/callback"})
+    res_https = client.post("/bank/config/test", json={"country": "FR"})
+    assert res_https.status_code == 200
+    assert res_https.json()["redirect_is_https"] is True
+    assert res_https.json()["warnings"] == []
+
+    # En erreur Enable Banking -> ok=False avec le détail réel
+    async def failing_institutions(country):
+        raise bank_sync.BankProviderError("Accès refusé par Enable Banking (Invalid kid)")
+
+    monkeypatch.setattr(fake_bank, "list_institutions", failing_institutions)
+    res_err = client.post("/bank/config/test", json={"country": "FR"})
+    assert res_err.status_code == 200
+    assert res_err.json()["ok"] is False
+    assert "Invalid kid" in res_err.json()["message"]
+
+
+def test_complete_callback_with_https_url_and_raw_code(client, fake_bank):
+    # 1. Collage d'une URL complète HTTPS
+    r1 = client.post("/bank/connections", json={"aspsp_name": "Banque Test", "country": "FR"})
+    assert r1.status_code == 200
+    state1 = fake_bank.auth_calls[-1]["state"]
+
+    # État forgé rejeté
+    bad = client.post(
+        "/bank/callback/complete",
+        json={"callback_url_or_code": "https://localhost/bank/callback?code=good-code&state=forged"},
+    )
+    assert bad.status_code == 400
+
+    ok1 = client.post(
+        "/bank/callback/complete",
+        json={"callback_url_or_code": f"https://localhost/bank/callback?code=good-code&state={state1}"},
+    )
+    assert ok1.status_code == 200, ok1.text
+    assert ok1.json()["status"] == "active" and ok1.json()["account_count"] == 1
+
+    # 2. Collage du code brut + connection_id
+    r2 = client.post("/bank/connections", json={"aspsp_name": "Banque Test", "country": "FR"})
+    conn2_id = r2.json()["connection_id"]
+    ok2 = client.post(
+        "/bank/callback/complete",
+        json={"callback_url_or_code": "good-code", "connection_id": conn2_id},
+    )
+    assert ok2.status_code == 200, ok2.text
+    assert ok2.json()["connection_id"] == conn2_id
+
+    # 3. URL avec error=access_denied -> marque la connexion en erreur
+    r3 = client.post("/bank/connections", json={"aspsp_name": "Banque Test", "country": "FR"})
+    conn3_id = r3.json()["connection_id"]
+    state3 = fake_bank.auth_calls[-1]["state"]
+    refused = client.post(
+        "/bank/callback/complete",
+        json={"callback_url_or_code": f"https://localhost/bank/callback?error=access_denied&state={state3}"},
+    )
+    assert refused.status_code == 400
+    conn3 = next(c for c in client.get("/bank/connections").json() if c["id"] == conn3_id)
+    assert conn3["status"] == "error"
+
+
+def test_include_pending_imports_pdng_and_upgrades_to_booked_without_duplicate(client, fake_bank):
+    client.put("/bank/config", json={"include_pending": True})
+    assert client.get("/bank/config").json()["include_pending"] is True
+
+    # Au 1er passage, T4 (CB BOULANGERIE, 5.00€, status=PDNG) est importé en pdng:T4
+    fake_bank.transactions = [_bank_tx("T4", 5.00, "CB BOULANGERIE", days_ago=1, status="PDNG")]
+    conn_id = _connect(client, fake_bank)
+    sync1 = client.post(f"/bank/connections/{conn_id}/sync").json()
+    assert sync1["imported_count"] == 1
+
+    bank_acc = next(a for a in client.get("/accounts").json() if a["bank_connection_id"] == conn_id)
+    txs1 = [t for t in client.get("/transactions").json() if t["account_id"] == bank_acc["id"]]
+    assert len(txs1) == 1
+    assert txs1[0]["amount"] == 5.00
+
+    # Au 2e passage, l'opération passe en BOOK avec nouvelle référence et date +1 jour -> zéro doublon !
+    fake_bank.transactions = [_bank_tx("T4-BOOKED", 5.00, "CB BOULANGERIE", days_ago=0, status="BOOK")]
+    sync2 = client.post(f"/bank/connections/{conn_id}/sync").json()
+    assert sync2["imported_count"] == 0
+    assert sync2["matched_count"] == 1
+
+    txs2 = [t for t in client.get("/transactions").json() if t["account_id"] == bank_acc["id"]]
+    assert len(txs2) == 1
+    assert txs2[0]["date"] == TODAY.isoformat()
+
+
+@pytest.mark.asyncio
+async def test_enable_banking_client_preserves_json_error_detail(monkeypatch):
+    import httpx
+
+    private_pem, _ = _pem_pair()
+    eb_client = bank_sync.EnableBankingClient("app-123", private_pem)
+
+    class FakeResponse:
+        status_code = 403
+        content = b'{"message": "Redirect URL is not allowed"}'
+        text = '{"message": "Redirect URL is not allowed"}'
+
+        def json(self):
+            return {"message": "Redirect URL is not allowed"}
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def request(self, method, url, **kwargs):
+            return FakeResponse()
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
+    with pytest.raises(bank_sync.BankProviderError) as exc_info:
+        await eb_client.list_institutions("FR")
+    assert "Redirect URL is not allowed" in str(exc_info.value)

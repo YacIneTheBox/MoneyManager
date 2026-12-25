@@ -94,3 +94,51 @@ async def test_pdf_statement_summary_blacklist_filtering(db_session, ingestion_s
     assert any("CARREFOUR" in m for m in merchants)
     assert any("PHARMACIE" in m for m in merchants)
     assert amounts == [34.50, 12.80]
+
+
+def test_preview_text_nickel_style_relative_dates_and_credit_filtering(client, db_session):
+    from datetime import timedelta
+    from app import models
+
+    today = date.today()
+    yesterday = today - timedelta(days=1)
+
+    # Doublon déjà en base pour vérifier la détection de doublon lors du collage texte
+    db_session.add(
+        models.Transaction(
+            date=yesterday,
+            raw_text="BOULANGERIE PAUL -4,20 €",
+            clean_merchant="Boulangerie Paul",
+            amount=4.20,
+            category="Dining",
+        )
+    )
+    db_session.commit()
+
+    nickel_copy = """
+    Aujourd'hui
+    CB CARREFOUR MARKET
+    -12,50 €
+    Virement reçu de Alice
+    +200,00 €
+    Hier
+    BOULANGERIE PAUL -4,20 €
+    Total des débits : -16,70 €
+    Solde actuel : 650,00 €
+    """
+    res = client.post("/transactions/ingest/preview-text", json={"text": nickel_copy})
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert data["source_type"] == "text"
+    items = data["items"]
+    assert len(items) == 2
+
+    carrefour = next(i for i in items if "carrefour" in i["clean_merchant"].lower())
+    assert carrefour["date"] == today.isoformat()
+    assert carrefour["amount"] == 12.50
+    assert carrefour["is_duplicate"] is False
+
+    paul = next(i for i in items if "boulangerie" in i["clean_merchant"].lower())
+    assert paul["date"] == yesterday.isoformat()
+    assert paul["amount"] == 4.20
+    assert paul["is_duplicate"] is True

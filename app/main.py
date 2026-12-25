@@ -1,14 +1,20 @@
 import asyncio
 import calendar
 from datetime import date, datetime, timedelta, timezone
+import logging
+import os
+import re
 import secrets
+import shutil
+import subprocess
+import sys
 import webbrowser
 
 import httpx
 import math
 from contextlib import asynccontextmanager
 from typing import List, Optional
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 import uuid
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
@@ -17,8 +23,8 @@ from fastapi.responses import FileResponse, HTMLResponse
 from sqlalchemy import extract, func
 from sqlalchemy.orm import Session
 
-from app import models
-from app.database import BASE_DIR, SessionLocal, get_db, run_database_migrations
+from app import database, models
+from app.database import BASE_DIR, SessionLocal, get_db, get_request_profile_id, run_database_migrations
 from app.schemas import (
     AssistantAnswer,
     AssistantAskRequest,
@@ -32,13 +38,18 @@ from app.schemas import (
     AccountTransferRead,
     AccountTypeTotal,
     AccountUpdate,
+    BankCallbackCompleteRequest,
+    BankCallbackCompleteResponse,
     BankConfigRead,
+    BankConfigTestRequest,
+    BankConfigTestResponse,
     BankConfigUpdate,
     BankConnectionRead,
     BankConnectRequest,
     BankConnectResponse,
     BankInstitution,
     BankSyncResult,
+    TextIngestionPreviewRequest,
     NetWorthSummary,
     AIConfigRead,
     AIConfigUpdate,
@@ -88,8 +99,17 @@ from app.services.auth_service import (
 )
 from app.services import assistant, bank_sync
 from app.services.bank_sync import BankProviderError
-from app.services.calculator import BudgetEngine
+from app.services.calculator import BudgetEngine, round_money
 from app.services.calendar_service import CalendarService
+from app.schemas import extract_tags_from_text
+from app.routers.assistant import router as assistant_router
+from app.routers.auth import router as auth_router
+from app.routers.backup import router as backup_router
+from app.routers.catalog import router as catalog_router
+from app.routers.experience import router as experience_router
+from app.routers.insights import router as insights_router
+from app.routers.profiles import router as profiles_router
+from app.routers.weekly_planner import router as weekly_planner_router
 from app.services.ingestion_service import (
     IngestionService,
     _make_tx_signature,
@@ -107,6 +127,9 @@ from app.services.llm_client import (
 
 # Exécution automatique des migrations professionnelles Alembic au démarrage
 run_database_migrations()
+
+logger = logging.getLogger(__name__)
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 PUBLIC_VAULT_PATHS = {
     "/",
@@ -142,13 +165,17 @@ def verify_vault_access(request: Request, db: Session = Depends(get_db)) -> None
     path = request.url.path
     if path in PUBLIC_VAULT_PATHS or path.startswith("/assets/"):
         return
+    if request.method == "GET" and path == "/profiles":
+        return
+    if request.method == "POST" and re.fullmatch(r"/profiles/[^/]+/activate", path):
+        return
 
     row = _get_or_create_settings(db)
     if not row.vault_password_hash:
         return
 
     token = _extract_vault_token(request)
-    if not vault_sessions.validate_token(token):
+    if not vault_sessions.validate_token(token, get_request_profile_id(request)):
         raise HTTPException(
             status_code=401,
             detail="Coffre-fort verrouillé. Veuillez saisir votre mot de passe maître.",
@@ -166,8 +193,9 @@ ALLOWED_ORIGINS = [
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    # Applique au démarrage le fournisseur IA enregistré (Ollama local ou cloud)
-    db = SessionLocal()
+    # Applique au démarrage le fournisseur IA enregistré du profil actif (Ollama local ou cloud)
+    factory = database.profile_manager.get_session_factory()
+    db = factory()
     try:
         _apply_ai_config(_get_or_create_settings(db))
     finally:
@@ -177,7 +205,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="Local Dynamic Budgeting Engine",
-    version="0.8.0",
+    version="1.2.0",
     dependencies=[Depends(verify_vault_access)],
     lifespan=lifespan,
 )
@@ -185,9 +213,10 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "X-Vault-Token"],
+    allow_headers=["Authorization", "Content-Type", "X-Vault-Token", "X-Profile-Id"],
 )
 
 
@@ -195,8 +224,7 @@ app.add_middleware(
 CONTENT_SECURITY_POLICY = (
     "default-src 'self'; "
     "script-src 'self'; "
-    "connect-src 'self' http://localhost:8000 http://127.0.0.1:8000 "
-    "http://localhost:5173 http://127.0.0.1:5173 ws://localhost:5173; "
+    "connect-src 'self' http://localhost:* http://127.0.0.1:* ws://localhost:5173; "
     "img-src 'self' data: blob: https://enablebanking.com https://*.enablebanking.com; "
     "font-src 'self' https://fonts.gstatic.com data:; "
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
@@ -212,6 +240,16 @@ async def security_headers_middleware(request: Request, call_next):
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["Content-Security-Policy"] = CONTENT_SECURITY_POLICY
     return response
+
+
+app.include_router(auth_router)
+app.include_router(assistant_router)
+app.include_router(backup_router)
+app.include_router(insights_router)
+app.include_router(catalog_router)
+app.include_router(experience_router)
+app.include_router(profiles_router)
+app.include_router(weekly_planner_router)
 
 
 llm_service = LLMService()
@@ -296,94 +334,7 @@ def health_check():
     return {"status": "ok"}
 
 
-# ============================================================================
-# COFFRE-FORT LOCAL & AUTHENTIFICATION (AURA VAULT)
-# ============================================================================
-
-@app.get("/auth/status", response_model=VaultStatusResponse)
-def get_vault_status(request: Request, db: Session = Depends(get_db)):
-    row = _get_or_create_settings(db)
-    has_pwd = bool(row.vault_password_hash)
-    if not has_pwd:
-        return VaultStatusResponse(has_password=False, is_locked=False)
-    token = _extract_vault_token(request)
-    is_unlocked = vault_sessions.validate_token(token)
-    return VaultStatusResponse(has_password=True, is_locked=not is_unlocked)
-
-
-@app.post("/auth/setup", response_model=VaultUnlockResponse)
-def setup_vault_password(payload: VaultSetupRequest, db: Session = Depends(get_db)):
-    row = _get_or_create_settings(db)
-    if row.vault_password_hash:
-        raise HTTPException(
-            status_code=400,
-            detail="Un mot de passe maître est déjà configuré. Utilisez /auth/change-password.",
-        )
-    pwd_hash, salt_hex = hash_vault_password(payload.password)
-    row.vault_password_hash = pwd_hash
-    row.vault_salt = salt_hex
-    row.vault_pin_enabled = True
-    db.commit()
-    token = vault_sessions.create_session()
-    return VaultUnlockResponse(token=token, expires_in_seconds=SESSION_TTL_SECONDS)
-
-
-@app.post("/auth/unlock", response_model=VaultUnlockResponse)
-def unlock_vault(payload: VaultUnlockRequest, db: Session = Depends(get_db)):
-    row = _get_or_create_settings(db)
-    if not row.vault_password_hash or not row.vault_salt:
-        token = vault_sessions.create_session()
-        return VaultUnlockResponse(token=token, expires_in_seconds=SESSION_TTL_SECONDS)
-
-    if not verify_vault_password(payload.password, row.vault_password_hash, row.vault_salt):
-        raise HTTPException(
-            status_code=401,
-            detail="Mot de passe maître ou code PIN incorrect.",
-        )
-
-    token = vault_sessions.create_session()
-    return VaultUnlockResponse(token=token, expires_in_seconds=SESSION_TTL_SECONDS)
-
-
-@app.post("/auth/lock")
-def lock_vault(request: Request):
-    token = _extract_vault_token(request)
-    if token:
-        vault_sessions.revoke_token(token)
-    else:
-        vault_sessions.revoke_all()
-    return {"status": "locked"}
-
-
-@app.post("/auth/change-password")
-def change_vault_password(payload: VaultChangePasswordRequest, db: Session = Depends(get_db)):
-    row = _get_or_create_settings(db)
-    if not row.vault_password_hash or not row.vault_salt:
-        raise HTTPException(status_code=400, detail="Aucun mot de passe maître n'est configuré.")
-    if not verify_vault_password(payload.current_password, row.vault_password_hash, row.vault_salt):
-        raise HTTPException(status_code=401, detail="Ancien mot de passe incorrect.")
-    new_hash, new_salt = hash_vault_password(payload.new_password)
-    row.vault_password_hash = new_hash
-    row.vault_salt = new_salt
-    db.commit()
-    return {"status": "password_updated"}
-
-
-@app.post("/auth/disable")
-def disable_vault_password(payload: VaultDisableRequest, db: Session = Depends(get_db)):
-    row = _get_or_create_settings(db)
-    if not row.vault_password_hash or not row.vault_salt:
-        return {"status": "already_disabled"}
-    if not verify_vault_password(payload.current_password, row.vault_password_hash, row.vault_salt):
-        raise HTTPException(status_code=401, detail="Mot de passe actuel incorrect.")
-    row.vault_password_hash = None
-    row.vault_salt = None
-    row.vault_pin_enabled = False
-    db.commit()
-    vault_sessions.revoke_all()
-    return {"status": "disabled"}
-
-
+# Les routes /auth/* sont montées via app.routers.auth
 
 # ============================================================================
 # PRÉFÉRENCES UTILISATEUR, CHARGES FIXES, RÈGLES COMMERÇANTS & TIRELIRES
@@ -402,6 +353,8 @@ def get_settings(db: Session = Depends(get_db)):
         round_up_savings_enabled=bool(row.round_up_savings_enabled),
         preferred_llm_model=row.preferred_llm_model,
         preferred_vision_model=row.preferred_vision_model,
+        onboarding_completed=bool(getattr(row, "onboarding_completed", False)),
+        auto_lock_minutes=int(getattr(row, "auto_lock_minutes", 0) or 0),
     )
 
 
@@ -425,6 +378,9 @@ def update_settings(payload: BudgetSettingsSchema, db: Session = Depends(get_db)
     row.round_up_savings_enabled = bool(payload.round_up_savings_enabled)
     row.preferred_llm_model = payload.preferred_llm_model.strip() or "qwen2.5:7b-instruct"
     row.preferred_vision_model = payload.preferred_vision_model.strip() or "gemma4:e2b"
+    if payload.onboarding_completed:
+        row.onboarding_completed = True
+    row.auto_lock_minutes = max(0, min(120, int(payload.auto_lock_minutes)))
     db.commit()
     db.refresh(row)
     return BudgetSettingsSchema(
@@ -437,6 +393,8 @@ def update_settings(payload: BudgetSettingsSchema, db: Session = Depends(get_db)
         round_up_savings_enabled=bool(row.round_up_savings_enabled),
         preferred_llm_model=row.preferred_llm_model,
         preferred_vision_model=row.preferred_vision_model,
+        onboarding_completed=bool(row.onboarding_completed),
+        auto_lock_minutes=int(row.auto_lock_minutes or 0),
     )
 
 
@@ -487,7 +445,7 @@ def _sync_budget_balance(db: Session) -> float:
         .scalar()
     )
     settings_row = _get_or_create_settings(db)
-    settings_row.current_bank_balance = round(float(total or 0.0), 2)
+    settings_row.current_bank_balance = round_money(float(total or 0.0))
     _record_balance_snapshot(db, settings_row.current_bank_balance)
     return settings_row.current_bank_balance
 
@@ -497,14 +455,14 @@ def _record_balance_snapshot(db: Session, balance: float) -> None:
     today = date.today()
     snap = db.get(models.BalanceSnapshot, today)
     if snap is None:
-        db.add(models.BalanceSnapshot(date=today, balance=round(balance, 2)))
+        db.add(models.BalanceSnapshot(date=today, balance=round_money(balance)))
     else:
-        snap.balance = round(balance, 2)
+        snap.balance = round_money(balance)
 
 
 def _budget_outflows_by_day(db: Session, start: date, end: date) -> dict:
     """Argent sorti des comptes du budget chaque jour : dépenses (y compris hors budget, l'argent
-    est bien parti) et virements vers des comptes hors budget, moins les virements entrants."""
+    est bien parti) moins remboursements (< 0) et virements vers des comptes hors budget."""
     budget_ids = {
         a.id for a in db.query(models.Account.id).filter(models.Account.include_in_budget.is_(True)).all()
     }
@@ -516,7 +474,7 @@ def _budget_outflows_by_day(db: Session, start: date, end: date) -> dict:
     )
     for d, amount, account_id in rows:
         if account_id is None or account_id in budget_ids:
-            out[d] = out.get(d, 0.0) + abs(float(amount))
+            out[d] = round_money(out.get(d, 0.0) + float(amount))
     transfers = (
         db.query(models.AccountTransfer)
         .filter(models.AccountTransfer.date >= start, models.AccountTransfer.date <= end)
@@ -525,9 +483,9 @@ def _budget_outflows_by_day(db: Session, start: date, end: date) -> dict:
     for t in transfers:
         from_budget, to_budget = t.from_account_id in budget_ids, t.to_account_id in budget_ids
         if from_budget and not to_budget:
-            out[t.date] = out.get(t.date, 0.0) + float(t.amount)
+            out[t.date] = round_money(out.get(t.date, 0.0) + float(t.amount))
         elif to_budget and not from_budget:
-            out[t.date] = out.get(t.date, 0.0) - float(t.amount)
+            out[t.date] = round_money(out.get(t.date, 0.0) - float(t.amount))
     return out
 
 
@@ -545,7 +503,7 @@ def _resolve_account(db: Session, account_id: Optional[int], for_write: bool = T
 
 def _apply_balance_delta(db: Session, account: models.Account, delta: float) -> float:
     """Applique un mouvement sur un compte et met à jour le miroir budgétaire (sans commit)."""
-    account.balance = round(float(account.balance) + float(delta), 2)
+    account.balance = round_money(float(account.balance) + float(delta))
     db.flush()
     return _sync_budget_balance(db)
 
@@ -696,139 +654,7 @@ def get_net_worth_summary(db: Session = Depends(get_db)):
     )
 
 
-@app.post("/assistant/ask", response_model=AssistantAnswer)
-async def assistant_ask(payload: AssistantAskRequest, db: Session = Depends(get_db)):
-    """
-    « Demander à Aura » : la question est comprise par des règles (ou, à défaut, par l'IA, qui ne
-    reçoit QUE la question), puis la réponse est calculée par le moteur budgétaire.
-    """
-    today = date.today()
-    settings_row = _get_or_create_settings(db)
-    cycle_start, cycle_end = BudgetEngine.get_payday_cycle_bounds(today, settings_row.payday_day)
-
-    query = assistant.parse_question_rules(payload.question, today, cycle_start, cycle_end)
-    source = "rules"
-    if query.intent == "unknown":
-        source = "none"
-        try:
-            model = await llm_service._resolve_text_model(settings_row.preferred_llm_model)
-            raw = await llm_service._generate_json(
-                assistant.build_ai_prompt(payload.question, today, cycle_start, cycle_end), model=model, timeout=30.0
-            )
-            ai_query = assistant.validate_ai_query(raw, today, cycle_end)
-            if ai_query and ai_query.intent != "unknown":
-                query, source = ai_query, "ai"
-        except Exception:
-            pass  # IA indisponible ou réponse inexploitable : on reste sur « non compris »
-
-    if query.intent == "unknown":
-        return AssistantAnswer(
-            intent="unknown",
-            source="none",
-            understood=assistant.understood_label(query, today),
-            answer="Je n'ai pas compris cette question. Je peux te donner ton solde, ce que tu peux "
-            "dépenser, tes dépenses sur une période, ton solde futur, ou te dire si un achat passe. Par exemple :",
-            suggestions=assistant.SUGGESTIONS,
-        )
-
-    understood = assistant.understood_label(query, today)
-    common = dict(intent=query.intent, source=source, understood=understood)
-
-    if query.intent == "spending":
-        result = assistant.compute_spending(db, query)
-        text, details = assistant.spending_answer(result, query, today)
-        return AssistantAnswer(
-            **common, value=assistant.spending_value(result, query) if result.count else 0.0,
-            value_suffix=" / jour" if query.mode == "average" else "", answer=text, details=details,
-            transaction_count=result.count, transaction_ids=result.ids,
-            period_start=query.start, period_end=query.end,
-        )
-
-    balance = _sync_budget_balance(db)
-
-    if query.intent == "balance":
-        accounts = (
-            db.query(models.Account)
-            .filter(models.Account.include_in_budget.is_(True), models.Account.is_archived.is_(False))
-            .order_by(models.Account.id.asc())
-            .all()
-        )
-        details = [f"{a.name} : {assistant.eur(a.balance)}" for a in accounts] if len(accounts) > 1 else []
-        details.append(assistant._sentence(f"Prochaine paie : {assistant.day_label(cycle_end + timedelta(days=1), today)}"))
-        return AssistantAnswer(
-            **common, value=round(balance, 2), answer=f"Tu as {assistant.eur(balance)} sur tes comptes du budget.",
-            details=details,
-        )
-
-    def dashboard_daily_limit() -> float:
-        # Même calcul que « Dotation du jour » sur le tableau de bord
-        budget_req, round_up_sav, _ = _build_current_budget_request(settings_row, today, db)
-        return BudgetEngine.calculate_daily_limit(
-            budget_req, ref_date=today, round_up_savings=round_up_sav,
-            burn_stats=BudgetEngine.get_daily_burn_rate_stats(db, today, settings_row.payday_day),
-        ).daily_liquid_limit
-
-    if query.intent == "allowance_today":
-        limit = dashboard_daily_limit()
-        spent_today = sum(
-            float(t.amount)
-            for t in db.query(models.Transaction).filter(models.Transaction.exclude_from_budget.is_(False)).all()
-            if (t.budget_date or t.date) == today
-        )
-        left = round(max(0.0, limit - spent_today), 2)
-        text = (
-            f"Il te reste {assistant.eur(left)} à dépenser aujourd'hui."
-            if limit - spent_today >= 0
-            else f"Tu as dépassé ton budget du jour de {assistant.eur(spent_today - limit)}."
-        )
-        return AssistantAnswer(
-            **common, value=left, answer=text,
-            details=[
-                f"Budget du jour : {assistant.eur(limit)} (protège ton épargne et tes factures).",
-                f"Déjà dépensé aujourd'hui : {assistant.eur(spent_today)}.",
-            ],
-        )
-
-    if query.intent == "purchase":
-        if not query.amount:
-            return AssistantAnswer(
-                **common, answer="Indique le prix pour que je vérifie, par exemple : « est-ce que je peux m'acheter une veste à 90 € ? »",
-            )
-        check = check_purchase_affordability(
-            PurchaseCheckRequest(item_name=query.item or "Achat", amount=query.amount), db
-        )
-        text, details = assistant.purchase_answer(check, query.item)
-        return AssistantAnswer(
-            **common, value=round(check.new_daily_limit, 2), value_suffix=" / jour après l'achat",
-            verdict=check.verdict, answer=text, details=details,
-        )
-
-    ctx = assistant.BudgetContext(
-        balance=balance,
-        monthly_income=settings_row.monthly_income,
-        savings_target_percent=settings_row.savings_target_percent,
-        fixed_bills=settings_row.fixed_bills,
-        payday_day=settings_row.payday_day,
-    )
-    events = calendar_service.extract_cycle_events(today, query.target_date, db)
-    reserves = round(sum(float(ev.estimated_cost) for ev in events if ev.date >= today), 2)
-    pred = assistant.compute_projection(db, ctx, query.target_date, today, reserves)
-
-    if query.intent == "projection":
-        value, text, details = assistant.projection_answer(pred, query.target_date, today, reserves, ctx)
-        suffix = ""
-    else:
-        # Sans objectif chiffré jusqu'à la paie : la réponse est la dotation du tableau de bord
-        default_goal = not query.target_amount and query.target_date == cycle_end
-        value, text, details = assistant.daily_target_answer(
-            ctx, query, today, reserves, pred.paydays_crossed, pred.real_daily_burn_rate,
-            dotation=dashboard_daily_limit() if default_goal else None,
-        )
-        suffix = " / jour" if query.scope == "day" else ""
-    return AssistantAnswer(
-        **common, value=value, value_suffix=suffix, answer=text, details=details,
-        target_date=query.target_date, daily_pace=pred.real_daily_burn_rate, event_reserves=reserves,
-    )
+# La route POST /assistant/ask est montée via app.routers.assistant
 
 
 @app.get("/accounts/balance-history", response_model=BalanceHistoryResponse)
@@ -935,6 +761,76 @@ def delete_account_transfer(transfer_id: int, db: Session = Depends(get_db)):
 # ============================================================================
 
 DEFAULT_BANK_REDIRECT_URL = "http://127.0.0.1:8000/bank/callback"
+RECOMMENDED_HTTPS_REDIRECT_URL = "https://localhost/bank/callback"
+_pending_auth_urls: dict[int, str] = {}
+_PEM_REDACT_RE = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.DOTALL)
+
+
+def _default_bank_redirect_url() -> str:
+    raw_port = os.environ.get("AURA_PORT", "8000").strip()
+    port = raw_port if raw_port.isdigit() else "8000"
+    return f"http://127.0.0.1:{port}/bank/callback"
+
+
+def _sanitize_error_message(msg: object, max_len: int = 300) -> str:
+    cleaned = _PEM_REDACT_RE.sub("[CLE_PRIVEE_MASQUEE]", str(msg or "")).strip()
+    return cleaned[:max_len]
+
+
+def _validate_bank_redirect_url(url: str) -> str:
+    """Valide une URL de redirection OAuth en conservant exactement le slash final éventuel."""
+    url = url.strip()
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise HTTPException(
+            status_code=422,
+            detail="URL de redirection invalide : utilisez https:// (obligatoire en Restricted production sur Enable Banking) ou http://127.0.0.1 / http://localhost en Sandbox.",
+        )
+    if parsed.scheme == "http" and parsed.hostname not in LOCAL_HOSTS:
+        raise HTTPException(
+            status_code=422,
+            detail="URL de redirection invalide : utilisez https:// (obligatoire en Restricted production sur Enable Banking) ou http://127.0.0.1 / http://localhost en Sandbox.",
+        )
+    return url
+
+
+def _open_external_url(url: str) -> bool:
+    """
+    Ouvre une URL externe dans le navigateur système.
+    Sous Linux packagé (PyInstaller --onefile), retire le LD_LIBRARY_PATH interne du bundle
+    qui fait souvent échouer xdg-open / Firefox / Chromium.
+    """
+    if not url or not url.startswith(("https://", "http://")):
+        return False
+    clean_env = os.environ.copy()
+    if getattr(sys, "frozen", False):
+        orig_ld = clean_env.get("LD_LIBRARY_PATH_ORIG")
+        if orig_ld is not None:
+            clean_env["LD_LIBRARY_PATH"] = orig_ld
+        else:
+            clean_env.pop("LD_LIBRARY_PATH", None)
+    try:
+        if sys.platform.startswith("linux") and shutil.which("xdg-open"):
+            subprocess.Popen(
+                ["xdg-open", url],
+                env=clean_env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            return True
+        if sys.platform == "darwin" and shutil.which("open"):
+            subprocess.Popen(
+                ["open", url],
+                env=clean_env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            return True
+        return bool(webbrowser.open(url, new=2))
+    except Exception:
+        return False
 
 
 def _make_bank_client(row: models.BudgetSettings) -> bank_sync.EnableBankingClient:
@@ -943,12 +839,15 @@ def _make_bank_client(row: models.BudgetSettings) -> bank_sync.EnableBankingClie
 
 
 def _bank_config_response(row: models.BudgetSettings) -> BankConfigRead:
+    default_url = _default_bank_redirect_url()
     return BankConfigRead(
         configured=bool(row.bank_app_id and row.bank_private_key),
         app_id=row.bank_app_id,
         has_private_key=bool(row.bank_private_key),
-        redirect_url=row.bank_redirect_url or DEFAULT_BANK_REDIRECT_URL,
-        default_redirect_url=DEFAULT_BANK_REDIRECT_URL,
+        redirect_url=row.bank_redirect_url or default_url,
+        default_redirect_url=default_url,
+        recommended_https_redirect_url=RECOMMENDED_HTTPS_REDIRECT_URL,
+        include_pending=bool(getattr(row, "bank_include_pending", False)),
     )
 
 
@@ -993,10 +892,49 @@ def update_bank_config(payload: BankConfigUpdate, db: Session = Depends(get_db))
         row.bank_private_key = key or None
     if payload.redirect_url is not None:
         url = payload.redirect_url.strip()
-        row.bank_redirect_url = _validate_api_base_url(url) if url else None
+        row.bank_redirect_url = _validate_bank_redirect_url(url) if url else None
+    if payload.include_pending is not None:
+        row.bank_include_pending = bool(payload.include_pending)
     db.commit()
     db.refresh(row)
     return _bank_config_response(row)
+
+
+@app.post("/bank/config/test", response_model=BankConfigTestResponse)
+async def test_bank_config(
+    payload: Optional[BankConfigTestRequest] = None,
+    db: Session = Depends(get_db),
+):
+    req = payload or BankConfigTestRequest()
+    row = _get_or_create_settings(db)
+    redirect_url = row.bank_redirect_url or _default_bank_redirect_url()
+    redirect_is_https = redirect_url.startswith("https://")
+    warnings: List[str] = []
+    if not redirect_is_https:
+        warnings.append(
+            "Votre URL de redirection utilise http://. En mode Restricted production (banques réelles), "
+            f"Enable Banking exige https:// (ex. {RECOMMENDED_HTTPS_REDIRECT_URL}) puis le collage de l'URL de retour dans Aura Money."
+        )
+    try:
+        client = _make_bank_client(row)
+        institutions = await client.list_institutions(req.country)
+        return BankConfigTestResponse(
+            ok=True,
+            message=f"Connexion Enable Banking réussie ({len(institutions)} banques trouvées pour {req.country.upper()}).",
+            institutions_count=len(institutions),
+            redirect_url=redirect_url,
+            redirect_is_https=redirect_is_https,
+            warnings=warnings,
+        )
+    except (BankProviderError, httpx.HTTPError) as e:
+        return BankConfigTestResponse(
+            ok=False,
+            message=_sanitize_error_message(e),
+            institutions_count=0,
+            redirect_url=redirect_url,
+            redirect_is_https=redirect_is_https,
+            warnings=warnings,
+        )
 
 
 @app.get("/bank/institutions", response_model=List[BankInstitution])
@@ -1045,7 +983,7 @@ async def start_bank_connection(payload: BankConnectRequest, db: Session = Depen
         auth = await client.start_authorization(
             aspsp_name=conn.aspsp_name,
             country=conn.aspsp_country,
-            redirect_url=row.bank_redirect_url or DEFAULT_BANK_REDIRECT_URL,
+            redirect_url=row.bank_redirect_url or _default_bank_redirect_url(),
             state=state,
             valid_until=bank_sync.consent_expiry(),
         )
@@ -1059,15 +997,24 @@ async def start_bank_connection(payload: BankConnectRequest, db: Session = Depen
     db.add(conn)
     db.commit()
     db.refresh(conn)
+    _pending_auth_urls[conn.id] = str(auth_url)
 
     opened = False
     if payload.open_browser:
         # Ouvre la page de la banque dans le navigateur système (fonctionne aussi depuis l'app Tauri)
-        try:
-            opened = bool(webbrowser.open(auth_url, new=2))
-        except Exception:
-            opened = False
-    return BankConnectResponse(connection_id=conn.id, auth_url=auth_url, opened_in_browser=opened)
+        opened = _open_external_url(str(auth_url))
+    return BankConnectResponse(connection_id=conn.id, auth_url=str(auth_url), opened_in_browser=opened)
+
+
+@app.post("/bank/connections/{connection_id}/open-browser")
+def open_bank_auth_browser(connection_id: int, db: Session = Depends(get_db)):
+    conn = _get_connection(db, connection_id)
+    if conn.status != "pending":
+        raise HTTPException(status_code=400, detail="Cette connexion n'est plus en attente d'autorisation.")
+    auth_url = _pending_auth_urls.get(conn.id)
+    if not auth_url or not auth_url.startswith("https://"):
+        raise HTTPException(status_code=400, detail="Lien d'autorisation expiré : relancez la connexion.")
+    return {"opened": _open_external_url(auth_url), "auth_url": auth_url}
 
 
 def _callback_page(title: str, message: str, ok: bool) -> HTMLResponse:
@@ -1084,38 +1031,67 @@ h1{{color:{color};font-size:1.25rem}}p{{color:#94a3b8;line-height:1.5}}</style><
     return HTMLResponse(content=body, status_code=200 if ok else 400)
 
 
-@app.get("/bank/callback", include_in_schema=False)
-async def bank_callback(
+async def _complete_bank_authorization(
+    db: Session,
     background_tasks: BackgroundTasks,
-    state: Optional[str] = Query(default=None),
-    code: Optional[str] = Query(default=None),
-    error: Optional[str] = Query(default=None),
-    error_description: Optional[str] = Query(default=None),
-    db: Session = Depends(get_db),
-):
-    if not state:
-        return _callback_page("Lien invalide", "Paramètre de sécurité manquant.", ok=False)
-    conn = (
-        db.query(models.BankConnection)
-        .filter(models.BankConnection.state == state, models.BankConnection.status == "pending")
-        .first()
-    )
-    if not conn:
-        return _callback_page("Lien expiré", "Cette autorisation a déjà été utilisée ou n'existe pas.", ok=False)
+    state: Optional[str],
+    code: Optional[str],
+    error: Optional[str],
+    error_description: Optional[str],
+    connection_id: Optional[int] = None,
+) -> tuple[models.BankConnection, int]:
+    """Valide une autorisation OAuth Enable Banking (retour navigateur ou collage manuel)."""
+    conn: Optional[models.BankConnection] = None
+    if state:
+        conn = (
+            db.query(models.BankConnection)
+            .filter(models.BankConnection.state == state, models.BankConnection.status == "pending")
+            .first()
+        )
+        if not conn:
+            raise BankProviderError("Cette autorisation a déjà été utilisée ou n'existe pas.")
+    elif connection_id is not None:
+        conn = (
+            db.query(models.BankConnection)
+            .filter(models.BankConnection.id == connection_id, models.BankConnection.status == "pending")
+            .first()
+        )
+        if not conn:
+            raise BankProviderError("Connexion en attente introuvable ou déjà validée.")
+    else:
+        pending_rows = (
+            db.query(models.BankConnection)
+            .filter(models.BankConnection.status == "pending")
+            .order_by(models.BankConnection.id.desc())
+            .all()
+        )
+        if not pending_rows:
+            raise BankProviderError("Aucune connexion bancaire en attente.")
+        if len(pending_rows) > 1:
+            raise BankProviderError(
+                "Plusieurs connexions sont en attente : collez l'URL de retour complète (avec state=...) ou sélectionnez la connexion à finaliser."
+            )
+        conn = pending_rows[0]
+
     conn.state = None  # usage unique
+    _pending_auth_urls.pop(conn.id, None)
     if error or not code:
         conn.status = "error"
-        conn.last_error = (error_description or error or "Autorisation refusée")[:300]
+        conn.last_error = _sanitize_error_message(error_description or error or "Autorisation refusée")
         db.commit()
-        return _callback_page("Connexion annulée", "La banque n'a pas autorisé l'accès. Vous pouvez réessayer depuis Aura Money.", ok=False)
+        raise BankProviderError(
+            "La banque n'a pas autorisé l'accès. Vous pouvez réessayer depuis Aura Money."
+            if (error == "access_denied" or not error_description)
+            else _sanitize_error_message(error_description)
+        )
 
     try:
         session = await _make_bank_client(_get_or_create_settings(db)).create_session(code)
     except (BankProviderError, httpx.HTTPError) as e:
         conn.status = "error"
-        conn.last_error = str(e)[:300]
+        conn.last_error = _sanitize_error_message(e)
         db.commit()
-        return _callback_page("Échec de la connexion", str(e), ok=False)
+        raise BankProviderError(_sanitize_error_message(e)) from e
 
     conn.session_id = session.get("session_id")
     valid_until = (session.get("access") or {}).get("valid_until")
@@ -1127,6 +1103,7 @@ async def bank_callback(
     conn.last_error = None
     _ensure_primary_account(db)  # le compte manuel existant reste le compte principal
 
+    account_count = 0
     for raw_acc in session.get("accounts", []):
         info = bank_sync.describe_bank_account(raw_acc)
         if not info["uid"]:
@@ -1145,13 +1122,93 @@ async def bank_callback(
             db.add(account)
         account.bank_connection_id = conn.id
         account.is_archived = False
+        account_count += 1
     db.commit()
 
     background_tasks.add_task(_background_bank_sync, conn.id)
+    return conn, account_count
+
+
+@app.get("/bank/callback", include_in_schema=False)
+async def bank_callback(
+    background_tasks: BackgroundTasks,
+    state: Optional[str] = Query(default=None),
+    code: Optional[str] = Query(default=None),
+    error: Optional[str] = Query(default=None),
+    error_description: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    if not state:
+        return _callback_page("Lien invalide", "Paramètre de sécurité manquant.", ok=False)
+    try:
+        conn, _ = await _complete_bank_authorization(
+            db=db,
+            background_tasks=background_tasks,
+            state=state,
+            code=code,
+            error=error,
+            error_description=error_description,
+        )
+    except BankProviderError as e:
+        title = "Connexion annulée" if error or not code else "Échec de la connexion"
+        return _callback_page(title, str(e), ok=False)
+
     return _callback_page(
         "Banque connectée",
         f"{conn.aspsp_name} est reliée à Aura Money. La synchronisation démarre : vous pouvez fermer cet onglet et revenir dans l'application.",
         ok=True,
+    )
+
+
+@app.post("/bank/callback/complete", response_model=BankCallbackCompleteResponse)
+async def complete_bank_callback(
+    payload: BankCallbackCompleteRequest,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    raw = payload.callback_url_or_code.strip()
+    state_val: Optional[str] = None
+    code_val: Optional[str] = None
+    error_val: Optional[str] = None
+    error_desc_val: Optional[str] = None
+
+    if "://" in raw or "?" in raw or "#" in raw or "code=" in raw or "error=" in raw:
+        parsed = urlparse(raw)
+        qs_str = parsed.query or parsed.fragment
+        if not qs_str and ("=" in raw and "://" not in raw):
+            qs_str = raw.lstrip("?#")
+        params = parse_qs(qs_str, keep_blank_values=False)
+        state_val = (params.get("state") or [None])[0]
+        code_val = (params.get("code") or [None])[0]
+        error_val = (params.get("error") or [None])[0]
+        error_desc_val = (params.get("error_description") or [None])[0]
+        if not any([state_val, code_val, error_val]):
+            raise HTTPException(
+                status_code=400,
+                detail="Aucun paramètre code, state ou error détecté dans l'URL collée.",
+            )
+    else:
+        code_val = raw
+
+    try:
+        conn, account_count = await _complete_bank_authorization(
+            db=db,
+            background_tasks=background_tasks,
+            state=state_val,
+            code=code_val,
+            error=error_val,
+            error_description=error_desc_val,
+            connection_id=payload.connection_id,
+        )
+    except BankProviderError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    return BankCallbackCompleteResponse(
+        connection_id=conn.id,
+        aspsp_name=conn.aspsp_name,
+        status=conn.status,
+        account_count=account_count,
+        message=f"{conn.aspsp_name} connectée ({account_count} compte(s)) : synchronisation en cours.",
     )
 
 
@@ -1205,22 +1262,63 @@ async def _sync_bank_connection(
         fetched.append((account, raw_txs, balance))
 
     # Phase 2 — application des changements
+    include_pending = bool(getattr(settings_row, "bank_include_pending", False))
     known = {
         r[0]
         for r in db.query(models.Transaction.external_id)
         .filter(models.Transaction.external_id.isnot(None))
         .all()
     }
+    account_ids = [account.id for account, _, _ in fetched]
+    pending_by_account: dict[int, list[models.Transaction]] = {}
+    if account_ids:
+        pending_rows = (
+            db.query(models.Transaction)
+            .filter(
+                models.Transaction.account_id.in_(account_ids),
+                models.Transaction.external_id.like("pdng:%"),
+            )
+            .all()
+        )
+        for ptx in pending_rows:
+            pending_by_account.setdefault(ptx.account_id, []).append(ptx)
+
     to_classify = []
     for account, raw_txs, balance in fetched:
         for raw in raw_txs:
-            item = bank_sync.normalize_transaction(raw)
+            item = bank_sync.normalize_transaction(raw, include_pending=include_pending)
             if not item or item["external_id"] in known:
                 continue
             known.add(item["external_id"])
             if item["amount"] <= 0:
                 result.skipped_count += 1  # entrée d'argent : le solde bancaire en tient compte
                 continue
+            # Quand une opération carte en attente (pdng:) passe comptabilisée (BOOK),
+            # on met à jour sa référence et sa date sans créer de doublon.
+            if not item.get("is_pending"):
+                candidates = pending_by_account.get(account.id) or []
+                item_key = _merchant_memo_key(item)
+                item_clean = clean_merchant_heuristically(item["raw_text"]).strip().lower()
+                matched_pending = None
+                for ptx in candidates:
+                    if abs(float(ptx.amount) - float(item["amount"])) > 0.01:
+                        continue
+                    if abs((ptx.date - item["date"]).days) > 4:
+                        continue
+                    ptx_key = _merchant_memo_key({"counterparty": ptx.clean_merchant, "raw_text": ptx.raw_text})
+                    ptx_clean = (ptx.clean_merchant or "").strip().lower()
+                    if (
+                        (item_key and ptx_key and (item_key in ptx_key or ptx_key in item_key))
+                        or (item_clean and ptx_clean and (item_clean in ptx_clean or ptx_clean in item_clean))
+                    ):
+                        matched_pending = ptx
+                        break
+                if matched_pending is not None:
+                    matched_pending.external_id = item["external_id"]
+                    matched_pending.date = item["date"]
+                    candidates.remove(matched_pending)
+                    result.matched_count += 1
+                    continue
             to_classify.append((account, item))
 
     if progress:
@@ -1317,11 +1415,16 @@ async def _sync_bank_connection(
     return result
 
 
-async def _background_bank_sync(connection_id: int, progress: Optional[BankSyncProgress] = None) -> None:
+async def _background_bank_sync(
+    connection_id: int,
+    progress: Optional[BankSyncProgress] = None,
+    profile_id: Optional[str] = None,
+) -> None:
     if progress is None:
         progress = BankSyncProgress(connection_id=connection_id, started_at=datetime.now(timezone.utc))
         _bank_sync_progress[connection_id] = progress
-    db = SessionLocal()
+    factory = database.profile_manager.get_session_factory(profile_id)
+    db = factory()
     try:
         conn = db.query(models.BankConnection).filter(models.BankConnection.id == connection_id).first()
         if not conn:
@@ -1332,13 +1435,18 @@ async def _background_bank_sync(connection_id: int, progress: Optional[BankSyncP
             progress.result = await _sync_bank_connection(db, conn, progress)
             progress.status = "done"
         except Exception as e:
+            logger.exception("Erreur synchronisation bancaire (connexion %s)", connection_id)
             db.rollback()
-            conn.last_error = str(e)[:300]
+            sanitized = _sanitize_error_message(e)
+            detail = (
+                sanitized
+                if isinstance(e, (BankProviderError, httpx.HTTPError))
+                else _sanitize_error_message(f"{type(e).__name__}: {sanitized}")
+            )
+            conn.last_error = detail or "Erreur inattendue pendant la synchronisation."
             db.commit()
             progress.status = "error"
-            progress.error = str(e)[:300] if isinstance(e, (BankProviderError, httpx.HTTPError)) else (
-                "Erreur inattendue pendant la synchronisation."
-            )
+            progress.error = conn.last_error
     finally:
         progress.phase = "finished"
         progress.finished_at = datetime.now(timezone.utc)
@@ -1347,7 +1455,10 @@ async def _background_bank_sync(connection_id: int, progress: Optional[BankSyncP
 
 @app.post("/bank/connections/{connection_id}/sync/start", response_model=BankSyncProgress)
 async def start_bank_sync(
-    connection_id: int, background_tasks: BackgroundTasks, db: Session = Depends(get_db)
+    connection_id: int,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
 ):
     """Lance la synchronisation en arrière-plan ; l'avancement se lit sur /bank/sync/progress."""
     conn = _get_connection(db, connection_id)
@@ -1363,7 +1474,8 @@ async def start_bank_sync(
         )
     progress = BankSyncProgress(connection_id=conn.id, started_at=datetime.now(timezone.utc))
     _bank_sync_progress[conn.id] = progress
-    background_tasks.add_task(_background_bank_sync, conn.id, progress)
+    profile_id = get_request_profile_id(request)
+    background_tasks.add_task(_background_bank_sync, conn.id, progress, profile_id)
     return progress
 
 
@@ -1411,6 +1523,7 @@ async def delete_bank_connection(connection_id: int, db: Session = Depends(get_d
     conn.status = "revoked"
     conn.session_id = None
     conn.state = None
+    _pending_auth_urls.pop(conn.id, None)
     db.commit()
     return {"status": "revoked", "id": connection_id}
 
@@ -1462,8 +1575,6 @@ def merge_accounts(source_id: int, target_id: int, db: Session = Depends(get_db)
 # ============================================================================
 # FOURNISSEUR IA (OLLAMA LOCAL OU CLOUD COMPATIBLE OPENAI)
 # ============================================================================
-
-LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
 def _apply_ai_config(row: models.BudgetSettings) -> None:
@@ -1577,313 +1688,8 @@ async def test_ai_provider():
     )
 
 
-@app.get("/fixed-bills", response_model=List[FixedBillRead])
-def list_fixed_bills(db: Session = Depends(get_db)):
-    return db.query(models.FixedBill).order_by(models.FixedBill.id.asc()).all()
-
-
-@app.post("/fixed-bills", response_model=FixedBillRead)
-def create_fixed_bill(payload: FixedBillCreate, db: Session = Depends(get_db)):
-    bill = models.FixedBill(
-        name=payload.name.strip(),
-        amount=round(abs(payload.amount), 2),
-        category=payload.category,
-        is_active=payload.is_active,
-    )
-    db.add(bill)
-    db.commit()
-    db.refresh(bill)
-    _sync_fixed_bills_total(db)
-    return bill
-
-
-@app.patch("/fixed-bills/{bill_id}", response_model=FixedBillRead)
-def update_fixed_bill(
-    bill_id: int, payload: FixedBillUpdate, db: Session = Depends(get_db)
-):
-    bill = db.query(models.FixedBill).filter(models.FixedBill.id == bill_id).first()
-    if not bill:
-        raise HTTPException(status_code=404, detail="Charge fixe introuvable")
-    if payload.name is not None:
-        bill.name = payload.name.strip()
-    if payload.amount is not None:
-        bill.amount = round(abs(payload.amount), 2)
-    if payload.category is not None:
-        bill.category = payload.category
-    if payload.is_active is not None:
-        bill.is_active = payload.is_active
-    db.commit()
-    db.refresh(bill)
-    _sync_fixed_bills_total(db)
-    return bill
-
-
-@app.delete("/fixed-bills/{bill_id}")
-def delete_fixed_bill(bill_id: int, db: Session = Depends(get_db)):
-    bill = db.query(models.FixedBill).filter(models.FixedBill.id == bill_id).first()
-    if not bill:
-        raise HTTPException(status_code=404, detail="Charge fixe introuvable")
-    db.delete(bill)
-    db.commit()
-    new_total = _sync_fixed_bills_total(db)
-    if new_total is None:
-        # Plus aucune charge : le budget ne doit plus rien déduire (et non garder l'ancien total)
-        settings_row = _get_or_create_settings(db)
-        settings_row.fixed_bills = 0.0
-        db.commit()
-        new_total = 0.0
-    return {"status": "deleted", "id": bill_id, "fixed_bills_total": new_total}
-
-
-# ============================================================================
-# OBJECTIFS D'ÉPARGNE NOMMÉS / TIRELIRES
-# ============================================================================
-
-def _compute_goal_read(
-    goal: models.SavingsGoal, settings_row: models.BudgetSettings
-) -> SavingsGoalRead:
-    remaining = max(0.0, round(goal.target_amount - goal.current_saved, 2))
-    progress = min(100.0, round((goal.current_saved / goal.target_amount) * 100.0, 1)) if goal.target_amount > 0 else 100.0
-
-    monthly_savings = settings_row.monthly_income * (settings_row.savings_target_percent / 100.0)
-    daily_savings_rate = monthly_savings / 30.0
-
-    if remaining <= 0:
-        days_needed: Optional[int] = 0
-        completion_date: Optional[date] = date.today()
-    elif daily_savings_rate > 0:
-        days_needed = int(math.ceil(remaining / daily_savings_rate))
-        completion_date = date.today() + timedelta(days=days_needed)
-    else:
-        days_needed = None
-        completion_date = None
-
-    return SavingsGoalRead(
-        id=goal.id,
-        name=goal.name,
-        target_amount=round(goal.target_amount, 2),
-        current_saved=round(goal.current_saved, 2),
-        remaining_needed=remaining,
-        progress_percent=progress,
-        days_to_reach=days_needed,
-        estimated_completion_date=completion_date,
-    )
-
-
-@app.get("/savings-goals", response_model=List[SavingsGoalRead])
-def list_savings_goals(db: Session = Depends(get_db)):
-    settings_row = _get_or_create_settings(db)
-    goals = db.query(models.SavingsGoal).order_by(models.SavingsGoal.id.asc()).all()
-    return [_compute_goal_read(g, settings_row) for g in goals]
-
-
-@app.post("/savings-goals", response_model=SavingsGoalRead)
-def create_savings_goal(payload: SavingsGoalCreate, db: Session = Depends(get_db)):
-    settings_row = _get_or_create_settings(db)
-    goal = models.SavingsGoal(
-        name=payload.name.strip(),
-        target_amount=round(abs(payload.target_amount), 2),
-        current_saved=round(abs(payload.current_saved), 2),
-    )
-    db.add(goal)
-    db.commit()
-    db.refresh(goal)
-    return _compute_goal_read(goal, settings_row)
-
-
-@app.patch("/savings-goals/{goal_id}", response_model=SavingsGoalRead)
-def update_savings_goal(
-    goal_id: int, payload: SavingsGoalUpdate, db: Session = Depends(get_db)
-):
-    settings_row = _get_or_create_settings(db)
-    goal = db.query(models.SavingsGoal).filter(models.SavingsGoal.id == goal_id).first()
-    if not goal:
-        raise HTTPException(status_code=404, detail="Objectif d'épargne introuvable")
-    if payload.name is not None:
-        goal.name = payload.name.strip()
-    if payload.target_amount is not None:
-        goal.target_amount = round(abs(payload.target_amount), 2)
-    if payload.current_saved is not None:
-        goal.current_saved = round(abs(payload.current_saved), 2)
-    db.commit()
-    db.refresh(goal)
-    return _compute_goal_read(goal, settings_row)
-
-
-@app.delete("/savings-goals/{goal_id}")
-def delete_savings_goal(goal_id: int, db: Session = Depends(get_db)):
-    goal = db.query(models.SavingsGoal).filter(models.SavingsGoal.id == goal_id).first()
-    if not goal:
-        raise HTTPException(status_code=404, detail="Objectif d'épargne introuvable")
-    db.delete(goal)
-    db.commit()
-    return {"status": "deleted", "id": goal_id}
-
-
-@app.get("/merchant-rules", response_model=List[MerchantRuleRead])
-def list_merchant_rules(db: Session = Depends(get_db)):
-    return db.query(models.MerchantRule).order_by(models.MerchantRule.merchant_key.asc()).all()
-
-
-@app.post("/merchant-rules", response_model=MerchantRuleRead)
-def upsert_merchant_rule(payload: MerchantRuleCreate, db: Session = Depends(get_db)):
-    key = payload.merchant_key.strip().lower()
-    rule = (
-        db.query(models.MerchantRule)
-        .filter(models.MerchantRule.merchant_key == key)
-        .first()
-    )
-    if not rule:
-        rule = models.MerchantRule(
-            merchant_key=key,
-            clean_merchant=payload.clean_merchant.strip(),
-            category=payload.category,
-            is_recurring=payload.is_recurring,
-        )
-        db.add(rule)
-    else:
-        rule.clean_merchant = payload.clean_merchant.strip()
-        rule.category = payload.category
-        rule.is_recurring = payload.is_recurring
-    db.commit()
-    db.refresh(rule)
-    return rule
-
-
-@app.delete("/merchant-rules/{rule_id}")
-def delete_merchant_rule(rule_id: int, db: Session = Depends(get_db)):
-    rule = (
-        db.query(models.MerchantRule).filter(models.MerchantRule.id == rule_id).first()
-    )
-    if not rule:
-        raise HTTPException(status_code=404, detail="Règle commerçant introuvable")
-    db.delete(rule)
-    db.commit()
-    return {"status": "deleted", "id": rule_id}
-
-
-# ============================================================================
-# CALENDRIER INTERACTIF (BIDIRECTIONNEL SQLITE <-> MY_CALENDAR.ICS)
-# ============================================================================
-
-@app.get("/calendar/events", response_model=List[CalendarEventRead])
-def list_calendar_events(
-    year: Optional[int] = Query(default=None),
-    month: Optional[int] = Query(default=None, ge=1, le=12),
-    db: Session = Depends(get_db),
-):
-    calendar_service.sync_ics_to_db(db)
-    query = db.query(models.CalendarEvent)
-    if year is not None:
-        query = query.filter(extract("year", models.CalendarEvent.date) == year)
-    if month is not None:
-        query = query.filter(extract("month", models.CalendarEvent.date) == month)
-    return query.order_by(models.CalendarEvent.date.asc(), models.CalendarEvent.id.asc()).all()
-
-
-@app.post("/calendar/events", response_model=CalendarEventRead)
-async def create_calendar_event(
-    payload: CalendarEventCreate, db: Session = Depends(get_db)
-):
-    calendar_service.sync_ics_to_db(db)
-    settings_row = _get_or_create_settings(db)
-    title_clean = payload.title.strip()
-
-    cost: float
-    if payload.estimated_cost is not None:
-        cost = round(abs(float(payload.estimated_cost)), 2)
-    else:
-        cached = (
-            db.query(models.EventCostCache)
-            .filter(models.EventCostCache.event_title == title_clean)
-            .first()
-        )
-        if cached:
-            cost = cached.estimated_cost
-        else:
-            try:
-                cost = await llm_service.estimate_event_cost(
-                    title_clean, model_override=settings_row.preferred_llm_model
-                )
-            except Exception:
-                cost = 0.0
-
-    cached_row = (
-        db.query(models.EventCostCache)
-        .filter(models.EventCostCache.event_title == title_clean)
-        .first()
-    )
-    if not cached_row:
-        db.add(models.EventCostCache(event_title=title_clean, estimated_cost=cost))
-    else:
-        cached_row.estimated_cost = cost
-
-    ev = models.CalendarEvent(
-        uid=f"mm-{uuid.uuid4().hex[:12]}@moneymanager.local",
-        title=title_clean,
-        date=payload.date,
-        estimated_cost=cost,
-    )
-    db.add(ev)
-    db.commit()
-    db.refresh(ev)
-
-    calendar_service.export_db_to_ics(db)
-    return ev
-
-
-@app.patch("/calendar/events/{event_id}", response_model=CalendarEventRead)
-def update_calendar_event(
-    event_id: int, payload: CalendarEventUpdate, db: Session = Depends(get_db)
-):
-    ev = (
-        db.query(models.CalendarEvent)
-        .filter(models.CalendarEvent.id == event_id)
-        .first()
-    )
-    if not ev:
-        raise HTTPException(status_code=404, detail="Événement introuvable")
-
-    if payload.title is not None and payload.title.strip():
-        ev.title = payload.title.strip()
-    if payload.date is not None:
-        ev.date = payload.date
-    if payload.estimated_cost is not None:
-        ev.estimated_cost = round(abs(float(payload.estimated_cost)), 2)
-        cached = (
-            db.query(models.EventCostCache)
-            .filter(models.EventCostCache.event_title == ev.title)
-            .first()
-        )
-        if not cached:
-            db.add(
-                models.EventCostCache(
-                    event_title=ev.title, estimated_cost=ev.estimated_cost
-                )
-            )
-        else:
-            cached.estimated_cost = ev.estimated_cost
-
-    db.commit()
-    db.refresh(ev)
-    calendar_service.export_db_to_ics(db)
-    return ev
-
-
-@app.delete("/calendar/events/{event_id}")
-def delete_calendar_event(event_id: int, db: Session = Depends(get_db)):
-    ev = (
-        db.query(models.CalendarEvent)
-        .filter(models.CalendarEvent.id == event_id)
-        .first()
-    )
-    if not ev:
-        raise HTTPException(status_code=404, detail="Événement introuvable")
-    db.delete(ev)
-    db.commit()
-    calendar_service.export_db_to_ics(db)
-    return {"status": "deleted", "id": event_id}
-
+# Les routes /fixed-bills, /savings-goals, /merchant-rules et /calendar/events
+# sont montées via app.routers.catalog.
 
 # ============================================================================
 # CALCUL DU BUDGET, SIMULATEUR D'ACHAT (#1), ROLLOVER (#3) & STRESS-TEST (#4)
@@ -1898,6 +1704,7 @@ def _build_current_budget_request(
         ref_date, settings_row.payday_day
     )
     spent_liquid = BudgetEngine.get_cycle_spent_liquid(db, cycle_start, cycle_end)
+    excluded_liquid = BudgetEngine.get_cycle_excluded_liquid(db, cycle_start, cycle_end)
     round_up_sav = BudgetEngine.get_cycle_round_up_savings(db, cycle_start, cycle_end)
 
     upcoming_events = calendar_service.extract_cycle_events(ref_date, cycle_end, db)
@@ -1919,6 +1726,7 @@ def _build_current_budget_request(
         rollover_mode=settings_row.rollover_mode or "smooth",
         round_up_savings_enabled=bool(settings_row.round_up_savings_enabled),
         already_spent_liquid=spent_liquid,
+        excluded_cycle_spent=excluded_liquid,
         upcoming_event_reserves=round(total_reserves, 2),
     )
     return req, round_up_sav, event_costs_by_date
@@ -1932,6 +1740,9 @@ def calculate_budget(payload: BudgetCalculationRequest, db: Session = Depends(ge
             ref_date, payload.payday_day
         )
         payload.already_spent_liquid = BudgetEngine.get_cycle_spent_liquid(
+            db, cycle_start, cycle_end
+        )
+        payload.excluded_cycle_spent = BudgetEngine.get_cycle_excluded_liquid(
             db, cycle_start, cycle_end
         )
         round_up_sav = BudgetEngine.get_cycle_round_up_savings(db, cycle_start, cycle_end)
@@ -2068,6 +1879,9 @@ async def sync_calendar_budget(
             ref_date, base_payload.payday_day
         )
         base_payload.already_spent_liquid = BudgetEngine.get_cycle_spent_liquid(
+            db, cycle_start, cycle_end
+        )
+        base_payload.excluded_cycle_spent = BudgetEngine.get_cycle_excluded_liquid(
             db, cycle_start, cycle_end
         )
         round_up_sav = BudgetEngine.get_cycle_round_up_savings(db, cycle_start, cycle_end)
@@ -2221,6 +2035,15 @@ async def _extract_raw_items_from_upload(
     return source_type, raw_items, notes
 
 
+def _is_refund_text(raw_text: str) -> bool:
+    t = (raw_text or "").strip().lower()
+    if t.startswith("+"):
+        return True
+    if any(kw in t for kw in ("remboursement", "remb ", "avoir ", "cashback")):
+        return True
+    return False
+
+
 @app.post("/transactions/classify", response_model=TransactionClassifiedResponse)
 async def classify_transaction(
     payload: TransactionClassifyRequest,
@@ -2250,25 +2073,32 @@ async def classify_transaction(
             ai_result.category = matched_rule.category
             ai_result.is_recurring = matched_rule.is_recurring
 
+        is_refund = bool(payload.is_refund or _is_refund_text(payload.raw_text))
         ai_result.transaction_date = tx_date
-        amount_val = round(abs(float(ai_result.amount)), 2)
+        abs_amount = round_money(abs(float(ai_result.amount)))
+        stored_amount = -abs_amount if is_refund else abs_amount
 
         existing_sigs = get_existing_signatures(db)
-        sig = _make_tx_signature(tx_date, amount_val, ai_result.clean_merchant)
+        sig = _make_tx_signature(tx_date, abs_amount, ai_result.clean_merchant)
         ai_result.is_duplicate = sig in existing_sigs
+        ai_result.is_refund = is_refund
+        ai_result.amount = stored_amount
+        ai_result.tags = extract_tags_from_text(payload.raw_text, ai_result.clean_merchant)
 
         new_db_transaction = models.Transaction(
             date=tx_date,
             raw_text=payload.raw_text,
             clean_merchant=ai_result.clean_merchant,
-            amount=amount_val,
+            amount=stored_amount,
             category=ai_result.category,
             is_recurring=ai_result.is_recurring,
             account_id=target_account.id,
         )
 
         db.add(new_db_transaction)
-        _apply_balance_delta(db, target_account, -amount_val)
+        # Une dépense (stored_amount > 0) débite le compte (-stored_amount) ;
+        # un remboursement (stored_amount < 0) recrédite le compte (+abs_amount).
+        _apply_balance_delta(db, target_account, -stored_amount)
         db.commit()
         db.refresh(new_db_transaction)
 
@@ -2312,6 +2142,43 @@ async def preview_transaction_file(
         duplicate_count=dup_count,
         suspicious_count=susp_count,
         notes=notes,
+    )
+
+
+@app.post("/transactions/ingest/preview-text", response_model=IngestionPreviewResponse)
+async def preview_transaction_text(
+    payload: TextIngestionPreviewRequest,
+    db: Session = Depends(get_db),
+):
+    settings_row = _get_or_create_settings(db)
+    today = date.today()
+    raw_items = ingestion_service.parse_text_lines(payload.text, ref_date=today)
+    if not raw_items:
+        raise HTTPException(
+            status_code=400,
+            detail="Aucune dépense détectée dans le texte collé. Copiez la liste de vos opérations (dates, commerçants, montants négatifs).",
+        )
+
+    preview_items = await ingestion_service.prepare_preview_items(
+        raw_items=raw_items,
+        db=db,
+        ref_date=today,
+        llm_model=settings_row.preferred_llm_model,
+    )
+    if not preview_items:
+        raise HTTPException(
+            status_code=400,
+            detail="Aucune dépense valide retenue après filtrage des soldes, crédits et lignes récapitulatives.",
+        )
+
+    dup_count = sum(1 for item in preview_items if item.is_duplicate)
+    susp_count = sum(1 for item in preview_items if item.is_suspicious)
+    return IngestionPreviewResponse(
+        source_type="text",
+        items=preview_items,
+        duplicate_count=dup_count,
+        suspicious_count=susp_count,
+        notes=["Extrait par analyse directe du texte copié (sans capture d'écran)"],
     )
 
 
@@ -2399,6 +2266,11 @@ def list_transactions(
     year: Optional[int] = Query(default=None),
     month: Optional[int] = Query(default=None, ge=1, le=12),
     account_id: Optional[int] = Query(default=None),
+    category: Optional[str] = Query(default=None),
+    search: Optional[str] = Query(default=None),
+    tag: Optional[str] = Query(default=None),
+    limit: Optional[int] = Query(default=None, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
 ):
     query = db.query(models.Transaction)
@@ -2414,7 +2286,26 @@ def list_transactions(
         query = query.filter(extract("year", models.Transaction.date) == year)
     if month is not None:
         query = query.filter(extract("month", models.Transaction.date) == month)
-    return query.order_by(models.Transaction.date.desc(), models.Transaction.id.desc()).all()
+    if category:
+        query = query.filter(models.Transaction.category == category)
+    if search:
+        pattern = f"%{search.strip()}%"
+        query = query.filter(
+            models.Transaction.clean_merchant.ilike(pattern)
+            | models.Transaction.raw_text.ilike(pattern)
+        )
+    if tag:
+        clean_tag = tag.strip().lstrip("#").lower()
+        query = query.filter(
+            models.Transaction.raw_text.ilike(f"%#{clean_tag}%")
+            | models.Transaction.clean_merchant.ilike(f"%#{clean_tag}%")
+        )
+    query = query.order_by(models.Transaction.date.desc(), models.Transaction.id.desc())
+    if offset:
+        query = query.offset(offset)
+    if limit is not None:
+        query = query.limit(limit)
+    return query.all()
 
 
 @app.put("/transactions/{tx_id}/budget-scope", response_model=TransactionRead)
@@ -2427,7 +2318,7 @@ def set_transaction_budget_scope(
     Change le cycle budgétaire auquel une opération est rattachée, sans la supprimer ni
     modifier sa date réelle ou le solde du compte :
     - normal : compte dans le cycle de sa date ;
-    - excluded : hors budget (compte dans aucun cycle) ;
+    - excluded : hors budget (retirée uniquement du solde total du compte, sans diminuer le reste à vivre du mois ni les enveloppes) ;
     - previous_cycle / next_cycle : compte dans le cycle de paie précédent / suivant.
     """
     tx = db.query(models.Transaction).filter(models.Transaction.id == tx_id).first()
@@ -2463,11 +2354,22 @@ def update_transaction(
 
     if payload.clean_merchant is not None:
         tx.clean_merchant = payload.clean_merchant.strip()
-    if payload.amount is not None:
+    if payload.amount is not None or payload.is_refund is not None:
         old_amt = float(tx.amount)
-        new_amt = round(abs(float(payload.amount)), 2)
+        base_abs = round_money(abs(float(payload.amount))) if payload.amount is not None else round_money(abs(old_amt))
+        if payload.is_refund is not None:
+            new_amt = -base_abs if payload.is_refund else base_abs
+        elif payload.amount is not None:
+            new_amt = -base_abs if float(payload.amount) < 0 else base_abs
+        else:
+            new_amt = old_amt
         tx.amount = new_amt
         _apply_balance_delta(db, current_account, old_amt - new_amt)
+    if payload.tags is not None:
+        import re as _re
+        cleaned_raw = _re.sub(r"(?:^|\s)#[a-zA-Z0-9_\u00C0-\u017F-]{2,30}\b", "", tx.raw_text).strip()
+        clean_tags = [t.strip().lstrip("#").lower() for t in payload.tags if t.strip().lstrip("#")]
+        tx.raw_text = f"{cleaned_raw} {' '.join('#' + t for t in clean_tags)}".strip() if clean_tags else cleaned_raw
     if payload.account_id is not None and payload.account_id != current_account.id:
         # Déplacement de l'opération : rembourse l'ancien compte, débite le nouveau
         new_account = _resolve_account(db, payload.account_id)

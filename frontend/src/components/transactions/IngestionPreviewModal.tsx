@@ -83,7 +83,7 @@ export const IngestionPreviewModal: React.FC<IngestionPreviewModalProps> = ({
             <h3 className="text-base font-bold text-white flex items-center gap-2">
               Prévisualisation des Transactions Détectées
               <span className="text-xs font-mono uppercase px-2 py-0.5 rounded bg-gold-400/10 text-gold-300 border border-gold-400/20">
-                {previewData.source_type}
+                {previewData.source_type === 'text' ? 'TEXTE COLLÉ' : previewData.source_type}
               </span>
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">

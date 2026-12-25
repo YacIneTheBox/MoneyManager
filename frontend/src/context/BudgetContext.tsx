@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
-import { api, waitForEngine } from '../services/api';
+import { api, setActiveProfileId, setVaultToken, waitForEngine } from '../services/api';
 import { budgetScopeBadge, budgetScopeOf } from '../components/transactions/budgetScope';
 import {
   Account,
@@ -9,6 +9,7 @@ import {
   CalendarEvent,
   FixedBill,
   MerchantRule,
+  Profile,
   SavingsGoal,
   Transaction,
 } from '../types';
@@ -36,6 +37,13 @@ export type EngineStatus = 'starting' | 'ready' | 'unreachable';
 
 interface BudgetContextType {
   engineStatus: EngineStatus;
+  profiles: Profile[];
+  activeProfile: Profile | null;
+  refreshProfiles: () => Promise<void>;
+  switchProfile: (profileId: string) => Promise<void>;
+  createNewProfile: (name: string) => Promise<boolean>;
+  renameExistingProfile: (profileId: string, name: string) => Promise<boolean>;
+  deleteExistingProfile: (profileId: string) => Promise<boolean>;
   settings: BudgetSettings | null;
   budget: BudgetCalculationResponse | null;
   transactions: Transaction[];
@@ -52,6 +60,8 @@ interface BudgetContextType {
   syncing: boolean;
   vaultHasPassword: boolean;
   vaultLocked: boolean;
+  privacyMode: boolean;
+  togglePrivacyMode: () => void;
   notifications: NotificationItem[];
   refreshAll: () => Promise<void>;
   syncBudget: (activeSettings?: BudgetSettings) => Promise<void>;
@@ -61,8 +71,8 @@ interface BudgetContextType {
   refreshVaultStatus: () => Promise<void>;
   /** Supprime une opération avec possibilité d'annuler pendant quelques secondes */
   deleteTransactionWithUndo: (tx: Transaction) => void;
-  /** Saisie rapide en langage naturel (« Carrefour 23,40 ») classée par l'IA ; renvoie true si enregistrée */
-  addQuickExpense: (text: string, accountId?: number | null) => Promise<boolean>;
+  /** Saisie rapide en langage naturel (« Carrefour 23,40 » ou remboursement) classée par l'IA ; renvoie true si enregistrée */
+  addQuickExpense: (text: string, accountId?: number | null, isRefund?: boolean) => Promise<boolean>;
   /** Change le cycle budgétaire d'une opération (annulable depuis la notification) */
   setBudgetScope: (tx: Transaction, mode: BudgetScopeMode) => Promise<void>;
   showNotification: (
@@ -78,6 +88,8 @@ interface BudgetContextType {
 const BudgetContext = createContext<BudgetContextType | undefined>(undefined);
 
 export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [activeProfileId, setActiveProfileIdState] = useState<string>('default');
   const [settings, setSettings] = useState<BudgetSettings | null>(null);
   const [budget, setBudget] = useState<BudgetCalculationResponse | null>(null);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
@@ -92,6 +104,24 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [engineStatus, setEngineStatus] = useState<EngineStatus>('starting');
   const [vaultHasPassword, setVaultHasPassword] = useState(false);
   const [vaultLocked, setVaultLocked] = useState(false);
+  const [privacyMode, setPrivacyMode] = useState(() => {
+    try {
+      return localStorage.getItem('aura_privacy_mode') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const togglePrivacyMode = useCallback(() => {
+    setPrivacyMode((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('aura_privacy_mode', next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   // Opérations supprimées dont le délai d'annulation court encore : masquées à chaque rechargement
   const pendingDeletes = React.useRef<Set<number>>(new Set());
@@ -99,6 +129,7 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setTransactions(list.filter((t) => !pendingDeletes.current.has(t.id)));
   }, []);
   const notificationSeq = React.useRef(0);
+  const autoBankSyncDone = React.useRef(false);
 
   // Les notifications s'empilent (une nouvelle n'efface plus la précédente)
   // Liste tenue aussi dans une ref : les rappels d'expiration doivent s'exécuter une seule fois,
@@ -150,6 +181,34 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   }, []);
 
+  const applyProfilesList = useCallback((res: { active_profile_id: string; profiles: Profile[] }) => {
+    setProfiles(res.profiles);
+    setActiveProfileIdState(res.active_profile_id);
+    setActiveProfileId(res.active_profile_id);
+  }, []);
+
+  const resetProfileDataState = useCallback(() => {
+    pendingDeletes.current.clear();
+    setSettings(null);
+    setBudget(null);
+    setTransactions([]);
+    setSavingsGoals([]);
+    setFixedBills([]);
+    setCalendarEvents([]);
+    setMerchantRules([]);
+    setAccounts([]);
+    setImportAccountId(null);
+  }, []);
+
+  const refreshProfiles = useCallback(async () => {
+    try {
+      const res = await api.getProfiles();
+      applyProfilesList(res);
+    } catch {
+      // Ignore : sera retenté à la prochaine synchronisation
+    }
+  }, [applyProfilesList]);
+
   const refreshAll = useCallback(async () => {
     try {
       setSyncing(true);
@@ -159,11 +218,18 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         return;
       }
       setEngineStatus('ready');
+      try {
+        const profRes = await api.getProfiles();
+        applyProfilesList(profRes);
+      } catch {
+        // Ignore si ancien moteur
+      }
       const status = await api.getVaultStatus();
       setVaultHasPassword(status.has_password);
       setVaultLocked(status.is_locked);
 
       if (status.is_locked) {
+        resetProfileDataState();
         setLoading(false);
         setSyncing(false);
         return;
@@ -213,7 +279,92 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setLoading(false);
       setSyncing(false);
     }
-  }, [showNotification]);
+  }, [applyFetchedTransactions, applyProfilesList, resetProfileDataState, showNotification]);
+
+  const switchProfile = useCallback(
+    async (profileId: string) => {
+      if (profileId === activeProfileId) return;
+      try {
+        setSyncing(true);
+        const res = await api.activateProfile(profileId);
+        autoBankSyncDone.current = false;
+        resetProfileDataState();
+        applyProfilesList(res);
+        await refreshAll();
+        const chosen = res.profiles.find((p) => p.id === res.active_profile_id);
+        showNotification(`Profil « ${chosen?.name ?? 'sélectionné'} » activé`, 'success');
+      } catch (err) {
+        showNotification(err instanceof Error ? err.message : 'Impossible de changer de profil', 'error');
+        setSyncing(false);
+      }
+    },
+    [activeProfileId, applyProfilesList, refreshAll, resetProfileDataState, showNotification]
+  );
+
+  const createNewProfile = useCallback(
+    async (name: string) => {
+      const clean = name.trim();
+      if (!clean) {
+        showNotification('Veuillez saisir un nom de profil.', 'error');
+        return false;
+      }
+      try {
+        setSyncing(true);
+        const res = await api.createProfile(clean, true);
+        autoBankSyncDone.current = false;
+        resetProfileDataState();
+        applyProfilesList(res);
+        await refreshAll();
+        showNotification(`Nouveau profil « ${clean} » créé et activé`, 'success');
+        return true;
+      } catch (err) {
+        showNotification(err instanceof Error ? err.message : 'Impossible de créer le profil', 'error');
+        setSyncing(false);
+        return false;
+      }
+    },
+    [applyProfilesList, refreshAll, resetProfileDataState, showNotification]
+  );
+
+  const renameExistingProfile = useCallback(
+    async (profileId: string, name: string) => {
+      const clean = name.trim();
+      if (!clean) {
+        showNotification('Veuillez saisir un nom valide.', 'error');
+        return false;
+      }
+      try {
+        await api.renameProfile(profileId, clean);
+        await refreshProfiles();
+        showNotification(`Profil renommé en « ${clean} »`, 'success');
+        return true;
+      } catch (err) {
+        showNotification(err instanceof Error ? err.message : 'Impossible de renommer le profil', 'error');
+        return false;
+      }
+    },
+    [refreshProfiles, showNotification]
+  );
+
+  const deleteExistingProfile = useCallback(
+    async (profileId: string) => {
+      try {
+        const res = await api.deleteProfile(profileId);
+        setVaultToken(null, profileId);
+        setActiveProfileId(res.active_profile_id);
+        setActiveProfileIdState(res.active_profile_id);
+        autoBankSyncDone.current = false;
+        resetProfileDataState();
+        await refreshAll();
+        showNotification('Profil supprimé définitivement', 'info');
+        return true;
+      } catch (err) {
+        showNotification(err instanceof Error ? err.message : 'Impossible de supprimer le profil', 'error');
+        return false;
+      }
+    },
+    [refreshAll, resetProfileDataState, showNotification]
+  );
 
   const unlockVault = useCallback(
     async (password: string) => {
@@ -230,6 +381,32 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setVaultLocked(true);
     showNotification('Coffre-fort verrouillé', 'info');
   }, [showNotification]);
+
+  // Verrouillage automatique sur inactivité lorsque le coffre-fort est activé
+  useEffect(() => {
+    const minutes = settings?.auto_lock_minutes ?? 0;
+    if (!vaultHasPassword || vaultLocked || minutes <= 0) return;
+
+    const timeoutMs = minutes * 60_000;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const resetTimer = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        void lockVault();
+        showNotification(`Verrouillage automatique après ${minutes} min d'inactivité.`, 'info');
+      }, timeoutMs);
+    };
+
+    const events: (keyof WindowEventMap)[] = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'scroll'];
+    events.forEach((ev) => window.addEventListener(ev, resetTimer, { passive: true }));
+    resetTimer();
+
+    return () => {
+      if (timer) clearTimeout(timer);
+      events.forEach((ev) => window.removeEventListener(ev, resetTimer));
+    };
+  }, [vaultHasPassword, vaultLocked, settings?.auto_lock_minutes, lockVault, showNotification]);
 
   const syncBudget = useCallback(
     async (activeSettingsParam?: BudgetSettings) => {
@@ -357,16 +534,25 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const addQuickExpense = useCallback(
-    async (text: string, accountId?: number | null) => {
+    async (text: string, accountId?: number | null, isRefund = false) => {
       try {
-        const res = await api.classifyTransaction(text.trim(), undefined, accountId ?? importAccountId);
+        const res = await api.classifyTransaction(
+          text.trim(),
+          undefined,
+          accountId ?? importAccountId,
+          isRefund
+        );
         if (res.is_duplicate) {
-          showNotification(`Déjà enregistrée : ${res.clean_merchant} (${res.amount.toFixed(2)} €)`, 'info');
+          showNotification(`Déjà enregistrée : ${res.clean_merchant} (${Math.abs(res.amount).toFixed(2)} €)`, 'info');
           return true;
         }
         const createdId = res.id;
+        const signedLabel =
+          res.amount < 0
+            ? `+${Math.abs(res.amount).toFixed(2)} € (remboursement)`
+            : `-${Math.abs(res.amount).toFixed(2)} €`;
         showNotification(
-          `${res.clean_merchant} · -${res.amount.toFixed(2)} € (${res.category})`,
+          `${res.clean_merchant} · ${signedLabel} (${res.category})`,
           'success',
           createdId
             ? {
@@ -399,7 +585,6 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   // Synchronisation bancaire automatique à l'ouverture (au plus toutes les 12 h :
   // la DSP2 limite les accès sans l'utilisateur à 4 par jour et par compte)
-  const autoBankSyncDone = React.useRef(false);
   useEffect(() => {
     if (loading || vaultLocked || autoBankSyncDone.current) return;
     autoBankSyncDone.current = true;
@@ -431,10 +616,19 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     return () => window.removeEventListener('aura-vault-locked', onVaultLocked);
   }, []);
 
+  const activeProfile = profiles.find((p) => p.id === activeProfileId) ?? profiles[0] ?? null;
+
   return (
     <BudgetContext.Provider
       value={{
         engineStatus,
+        profiles,
+        activeProfile,
+        refreshProfiles,
+        switchProfile,
+        createNewProfile,
+        renameExistingProfile,
+        deleteExistingProfile,
         settings,
         budget,
         transactions,
@@ -450,6 +644,8 @@ export const BudgetProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         syncing,
         vaultHasPassword,
         vaultLocked,
+        privacyMode,
+        togglePrivacyMode,
         notifications,
         refreshAll,
         syncBudget,

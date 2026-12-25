@@ -1,6 +1,23 @@
 from datetime import date, datetime
-from typing import List, Literal, Optional
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+import re
+import unicodedata
+from typing import Any, Dict, List, Literal, Optional
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+TAG_RE = re.compile(r"(?:^|\s)#([a-zA-Z0-9_\u00C0-\u017F-]{2,30})\b")
+
+
+def extract_tags_from_text(*texts: Optional[str]) -> List[str]:
+    """Extrait les étiquettes #tag présentes dans le libellé brut ou le commerçant."""
+    seen: List[str] = []
+    for t in texts:
+        if not t:
+            continue
+        for match in TAG_RE.findall(t):
+            tag = match.lower()
+            if tag not in seen:
+                seen.append(tag)
+    return seen
 
 ALLOWED_CATEGORIES = (
     "Dining",
@@ -31,40 +48,68 @@ RolloverMode = Literal["smooth", "carry_over", "sweep_to_savings"]
 CATEGORY_SYNONYMS = {
     "food": "Dining",
     "restaurant": "Dining",
+    "restaurants": "Dining",
+    "resto": "Dining",
+    "restos": "Dining",
+    "restos et cafes": "Dining",
     "bar": "Dining",
+    "bars": "Dining",
     "cafe": "Dining",
+    "cafes": "Dining",
     "boulangerie": "Dining",
     "fastfood": "Dining",
+    "fast-food": "Dining",
     "supermarket": "Groceries",
     "supermarche": "Groceries",
+    "supermarches": "Groceries",
     "market": "Groceries",
     "courses": "Groceries",
+    "alimentation": "Groceries",
+    "epicerie": "Groceries",
     "travel": "Transport",
     "transit": "Transport",
+    "transports": "Transport",
     "fuel": "Transport",
+    "essence": "Transport",
+    "carburant": "Transport",
     "train": "Transport",
     "tram": "Transport",
     "bus": "Transport",
+    "metro": "Transport",
     "velo": "Transport",
     "velib": "Transport",
     "bills": "Utilities",
+    "facture": "Utilities",
+    "factures": "Utilities",
     "housing": "Utilities",
     "rent": "Utilities",
     "loyer": "Utilities",
     "electricite": "Utilities",
+    "gaz": "Utilities",
     "internet": "Utilities",
     "leisure": "Entertainment",
+    "loisir": "Entertainment",
+    "loisirs": "Entertainment",
     "movies": "Entertainment",
     "cinema": "Entertainment",
     "sortie": "Entertainment",
+    "sorties": "Entertainment",
     "retail": "Shopping",
     "clothes": "Shopping",
+    "vetements": "Shopping",
+    "fringues": "Shopping",
+    "achat": "Shopping",
     "achats": "Shopping",
     "medical": "Health",
     "pharmacy": "Health",
+    "pharmacie": "Health",
+    "medecin": "Health",
     "sante": "Health",
     "subscription": "Subscriptions",
     "abonnement": "Subscriptions",
+    "abonnements": "Subscriptions",
+    "autre": "Other",
+    "autres": "Other",
 }
 
 
@@ -75,7 +120,10 @@ def normalize_category(value: object) -> str:
     for cat in ALLOWED_CATEGORIES:
         if cleaned.lower() == cat.lower():
             return cat
-    mapped = CATEGORY_SYNONYMS.get(cleaned.lower())
+    ascii_key = "".join(
+        c for c in unicodedata.normalize("NFKD", cleaned.lower()) if not unicodedata.combining(c)
+    )
+    mapped = CATEGORY_SYNONYMS.get(cleaned.lower()) or CATEGORY_SYNONYMS.get(ascii_key)
     return mapped if mapped else "Other"
 
 
@@ -89,6 +137,11 @@ class BudgetCalculationRequest(BaseModel):
     rollover_mode: RolloverMode = Field(default="smooth", description="Mode de gestion du surplus journalier")
     round_up_savings_enabled: bool = Field(default=True, description="Arrondi à l'euro supérieur activé")
     already_spent_liquid: float = Field(default=0.0, ge=0, description="Cumulative flexible spending so far")
+    excluded_cycle_spent: float = Field(
+        default=0.0,
+        ge=0,
+        description="Net off-budget outflows from budget accounts during the cycle (considered gone from remaining pool)",
+    )
     upcoming_event_reserves: float = Field(default=0.0, ge=0, description="Sum of funds earmarked for upcoming events")
 
 
@@ -97,6 +150,12 @@ class BudgetCalculationResponse(BaseModel):
     total_savings_amount: float
     remaining_liquid_pool: float
     database_spent_total: float = 0.0
+    excluded_cycle_spent: float = 0.0
+    monthly_income: float = 0.0
+    fixed_bills_total: float = 0.0
+    base_savings_amount: float = 0.0
+    initial_monthly_pool: float = 0.0
+    average_remaining_daily: float = 0.0
     cycle_start: Optional[date] = None
     cycle_end: Optional[date] = None
     remaining_days_in_cycle: Optional[int] = None
@@ -220,14 +279,17 @@ class TransactionClassifyRequest(BaseModel):
     )
     transaction_date: Optional[date] = None
     account_id: Optional[int] = Field(default=None, description="Compte débité (défaut : compte principal)")
+    is_refund: bool = Field(default=False, description="True s'il s'agit d'un remboursement / crédit entrant")
 
 
 class TransactionClassifiedResponse(BaseModel):
     id: Optional[int] = None
     clean_merchant: str
-    amount: float = Field(..., ge=0)
+    amount: float = Field(...)
     category: CategoryType = "Other"
     is_recurring: bool = False
+    is_refund: bool = False
+    tags: List[str] = []
     transaction_date: Optional[date] = None
     is_duplicate: bool = False
     new_bank_balance: Optional[float] = None
@@ -260,6 +322,13 @@ class TransactionRead(BaseModel):
     account_id: Optional[int] = None
     exclude_from_budget: bool = False
     budget_date: Optional[date] = None
+    tags: List[str] = []
+
+    @model_validator(mode="after")
+    def populate_tags(self) -> "TransactionRead":
+        if not self.tags:
+            self.tags = extract_tags_from_text(self.raw_text, self.clean_merchant)
+        return self
 
 
 BudgetScopeMode = Literal["normal", "excluded", "previous_cycle", "next_cycle"]
@@ -273,9 +342,11 @@ class TransactionBudgetScopeRequest(BaseModel):
 
 class TransactionUpdate(BaseModel):
     clean_merchant: Optional[str] = None
-    amount: Optional[float] = Field(default=None, ge=0)
+    amount: Optional[float] = Field(default=None)
     category: Optional[CategoryType] = None
     is_recurring: Optional[bool] = None
+    is_refund: Optional[bool] = None
+    tags: Optional[List[str]] = None
     date: Optional[date] = None
     account_id: Optional[int] = None
 
@@ -284,7 +355,7 @@ class TransactionUpdate(BaseModel):
     def ensure_positive_optional_amount(cls, v: object) -> Optional[float]:
         if v is None:
             return None
-        return round(abs(float(v)), 2)
+        return round(float(v), 2)
 
     @field_validator("category", mode="before")
     @classmethod
@@ -292,6 +363,20 @@ class TransactionUpdate(BaseModel):
         if v is None:
             return None
         return normalize_category(v)
+
+
+class TransactionBulkActionRequest(BaseModel):
+    transaction_ids: List[int] = Field(..., min_length=1)
+    action: Literal["delete", "set_category", "set_budget_scope", "add_tag"]
+    category: Optional[CategoryType] = None
+    budget_scope: Optional[BudgetScopeMode] = None
+    tag: Optional[str] = Field(default=None, max_length=30)
+
+
+class TransactionBulkActionResponse(BaseModel):
+    affected_count: int
+    action: str
+    new_bank_balance: float
 
 
 class PreviewTransactionItem(BaseModel):
@@ -316,22 +401,29 @@ class PreviewTransactionItem(BaseModel):
         return normalize_category(v)
 
 
+IngestionSourceType = Literal["csv", "pdf", "image", "text"]
+
+
 class IngestionPreviewResponse(BaseModel):
-    source_type: Literal["csv", "pdf", "image"]
+    source_type: IngestionSourceType
     items: List[PreviewTransactionItem]
     duplicate_count: int = 0
     suspicious_count: int = 0
     notes: List[str] = []
 
 
+class TextIngestionPreviewRequest(BaseModel):
+    text: str = Field(..., min_length=3, max_length=200_000)
+
+
 class IngestionConfirmRequest(BaseModel):
-    source_type: Literal["csv", "pdf", "image"] = "image"
+    source_type: IngestionSourceType = "image"
     items: List[PreviewTransactionItem]
     account_id: Optional[int] = None
 
 
 class BulkIngestionResponse(BaseModel):
-    source_type: Literal["csv", "pdf", "image"]
+    source_type: IngestionSourceType
     imported_count: int
     skipped_count: int
     transactions: List[TransactionRead]
@@ -382,6 +474,8 @@ class BudgetSettingsSchema(BaseModel):
     round_up_savings_enabled: bool = Field(default=True)
     preferred_llm_model: str = Field(default="qwen2.5:7b-instruct")
     preferred_vision_model: str = Field(default="gemma4:e2b")
+    onboarding_completed: bool = Field(default=False)
+    auto_lock_minutes: int = Field(default=0, ge=0, le=120)
 
 
 AccountType = Literal["checking", "savings", "livret_a", "ldds", "pel", "investment", "cash", "other"]
@@ -465,6 +559,8 @@ class BankConfigRead(BaseModel):
     has_private_key: bool = False
     redirect_url: str
     default_redirect_url: str
+    recommended_https_redirect_url: str = "https://localhost/bank/callback"
+    include_pending: bool = False
 
 
 class BankConfigUpdate(BaseModel):
@@ -472,6 +568,33 @@ class BankConfigUpdate(BaseModel):
     # None = conserver ; "" = supprimer ; sinon = nouvelle clé PEM
     private_key: Optional[str] = Field(default=None, max_length=10000)
     redirect_url: Optional[str] = Field(default=None, max_length=300)
+    include_pending: Optional[bool] = None
+
+
+class BankConfigTestRequest(BaseModel):
+    country: str = Field(default="FR", min_length=2, max_length=2)
+
+
+class BankConfigTestResponse(BaseModel):
+    ok: bool
+    message: str
+    institutions_count: int = 0
+    redirect_url: str
+    redirect_is_https: bool
+    warnings: List[str] = []
+
+
+class BankCallbackCompleteRequest(BaseModel):
+    callback_url_or_code: str = Field(..., min_length=3, max_length=2000)
+    connection_id: Optional[int] = None
+
+
+class BankCallbackCompleteResponse(BaseModel):
+    connection_id: int
+    aspsp_name: str
+    status: str
+    account_count: int
+    message: str
 
 
 class BankInstitution(BaseModel):
@@ -517,8 +640,54 @@ class BankSyncResult(BaseModel):
     error: Optional[str] = None
 
 
+AssistantIntentType = Literal[
+    "spending",
+    "balance",
+    "allowance_today",
+    "daily_target",
+    "projection",
+    "purchase",
+    "fixed_bills",
+    "savings_goals",
+    "upcoming_events",
+    "net_worth",
+    "comparison",
+    "breakdown",
+    "action_proposal",
+    "unknown",
+]
+
+AssistantActionKind = Literal[
+    "add_expense",
+    "add_fixed_bill",
+    "add_savings_goal",
+    "add_calendar_event",
+]
+
+
+class AssistantProposedAction(BaseModel):
+    kind: AssistantActionKind
+    button_label: str
+    summary: str
+    payload: Dict[str, Any]
+
+
+class AssistantConversationContext(BaseModel):
+    """Contexte du tour précédent pour résoudre les questions de suivi (« Et le mois dernier ? »)."""
+
+    previous_intent: Optional[AssistantIntentType] = None
+    previous_category: Optional[str] = None
+    previous_categories: Optional[List[str]] = None
+    previous_merchant: Optional[str] = None
+    previous_start: Optional[date] = None
+    previous_end: Optional[date] = None
+    previous_item: Optional[str] = None
+    previous_amount: Optional[float] = None
+
+
 class AssistantAskRequest(BaseModel):
     question: str = Field(..., max_length=300)
+    context: Optional[AssistantConversationContext] = None
 
     @field_validator("question")
     @classmethod
@@ -528,8 +697,16 @@ class AssistantAskRequest(BaseModel):
         return v.strip()
 
 
+class AssistantMatchedTransaction(BaseModel):
+    id: int
+    date: date
+    clean_merchant: str
+    amount: float
+    category: str
+
+
 class AssistantAnswer(BaseModel):
-    intent: Literal["spending", "balance", "allowance_today", "daily_target", "projection", "purchase", "unknown"]
+    intent: AssistantIntentType
     # rules = compris par les règles intégrées ; ai = compris par l'IA ; none = non compris
     source: Literal["rules", "ai", "none"]
     understood: str
@@ -542,12 +719,16 @@ class AssistantAnswer(BaseModel):
     details: List[str] = []
     transaction_count: int = 0
     transaction_ids: List[int] = []
+    matched_transactions: List[AssistantMatchedTransaction] = []
     period_start: Optional[date] = None
     period_end: Optional[date] = None
     target_date: Optional[date] = None
     daily_pace: Optional[float] = None
     event_reserves: float = 0.0
     suggestions: List[str] = []
+    query_context: Optional[AssistantConversationContext] = None
+    ai_warning: Optional[str] = None
+    proposed_action: Optional[AssistantProposedAction] = None
 
 
 class BalancePoint(BaseModel):
@@ -728,4 +909,458 @@ class VaultChangePasswordRequest(BaseModel):
 
 class VaultDisableRequest(BaseModel):
     current_password: str = Field(..., min_length=1, max_length=128)
+
+
+class DetectedSubscription(BaseModel):
+    merchant: str
+    category: str
+    average_amount: float
+    last_amount: float
+    occurrence_count: int
+    already_in_fixed_bills: bool = False
+    price_increase_percent: Optional[float] = None
+
+
+class CategoryPaceAlert(BaseModel):
+    category: str
+    category_label: str
+    current_cycle_spent: float
+    previous_cycle_spent: float
+    projected_cycle_spent: float
+    delta_percent: float
+    status: Literal["ok", "warning", "overrun"]
+    message: str
+
+
+class TagSpendSummary(BaseModel):
+    tag: str
+    total: float
+    count: int
+
+
+class PendingAdvanceItem(BaseModel):
+    id: int
+    date: date
+    clean_merchant: str
+    amount: float
+    person_or_note: Optional[str] = None
+
+
+class BudgetInsightsResponse(BaseModel):
+    detected_subscriptions: List[DetectedSubscription] = []
+    category_alerts: List[CategoryPaceAlert] = []
+    refunds_total_cycle: float = 0.0
+    tags_summary: List[TagSpendSummary] = []
+    pending_advances: List[PendingAdvanceItem] = []
+    pending_advances_total: float = 0.0
+
+
+class EncryptionKeyInfoResponse(BaseModel):
+    encryption_enabled: bool
+    sqlcipher_available: bool
+    key_source: Literal["env", "file", "disabled"]
+    key_file_path: Optional[str] = None
+    key_fingerprint: Optional[str] = None
+
+
+class EncryptedBackupRequest(BaseModel):
+    password: str = Field(..., min_length=6, max_length=128)
+
+
+class EncryptedBackupRestoreRequest(BaseModel):
+    password: str = Field(..., min_length=1, max_length=128)
+    bundle: Dict[str, Any]
+
+
+class BackupRestoreResponse(BaseModel):
+    restored_accounts: int = 0
+    restored_transactions: int = 0
+    restored_fixed_bills: int = 0
+    restored_savings_goals: int = 0
+    restored_calendar_events: int = 0
+    restored_merchant_rules: int = 0
+    new_bank_balance: float = 0.0
+
+
+class OnboardingStatusResponse(BaseModel):
+    needs_onboarding: bool
+    has_data: bool
+    onboarding_completed: bool
+
+
+class OnboardingCompleteRequest(BaseModel):
+    monthly_income: float = Field(..., gt=0)
+    payday_day: int = Field(default=1, ge=1, le=31)
+    current_bank_balance: float = Field(default=0.0)
+    savings_target_percent: float = Field(default=20.0, ge=0, le=100)
+    fixed_bills_items: List[FixedBillCreate] = []
+    savings_account_balance: Optional[float] = Field(default=None, ge=0)
+
+
+class DemoSeedResponse(BaseModel):
+    accounts_created: int
+    transactions_created: int
+    fixed_bills_created: int
+    savings_goals_created: int
+    events_created: int
+    category_budgets_created: int
+    new_bank_balance: float
+
+
+class TransactionSplitRequest(BaseModel):
+    my_share: float = Field(..., ge=0)
+    person_or_note: Optional[str] = Field(default=None, max_length=80)
+
+
+class TransactionSplitResponse(BaseModel):
+    personal_transaction: TransactionRead
+    advance_transaction: TransactionRead
+    advanced_amount: float
+
+
+class AdvanceSettleResponse(BaseModel):
+    settled_advance: TransactionRead
+    reimbursement_transaction: TransactionRead
+    new_bank_balance: float
+
+
+class CategoryBudgetUpsert(BaseModel):
+    category: CategoryType
+    monthly_limit: float = Field(..., gt=0)
+
+    @field_validator("category", mode="before")
+    @classmethod
+    def coerce_budget_cat(cls, v: object) -> str:
+        return normalize_category(v)
+
+
+class CategoryBudgetRead(BaseModel):
+    id: int
+    category: CategoryType
+    category_label: str
+    monthly_limit: float
+    spent_this_cycle: float = 0.0
+    remaining: float = 0.0
+    progress_percent: float = 0.0
+    status: Literal["ok", "warning", "overrun"] = "ok"
+
+
+class ProfileRead(BaseModel):
+    id: str
+    name: str
+    is_default: bool
+    is_active: bool
+    created_at: str
+
+
+class ProfilesListResponse(BaseModel):
+    active_profile_id: str
+    profiles: List[ProfileRead]
+
+
+class ProfileCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=60)
+    activate: bool = True
+
+
+class ProfileUpdateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=60)
+
+
+class ProfileDeleteResponse(BaseModel):
+    deleted_id: str
+    active_profile_id: str
+
+
+class CycleRecapTopItem(BaseModel):
+    label: str
+    amount: float
+    share_percent: float
+
+
+class CycleRecapFixedBillItem(BaseModel):
+    id: int
+    name: str
+    category: str
+    category_label: str
+    amount: float
+
+
+class CycleRecapCategoryItem(BaseModel):
+    category: str
+    category_label: str
+    amount: float
+    gross_amount: float
+    refunded_amount: float
+    transaction_count: int
+    share_percent: float
+    monthly_limit: Optional[float] = None
+    limit_progress_percent: Optional[float] = None
+    previous_cycle_amount: float = 0.0
+    vs_previous_percent: Optional[float] = None
+
+
+class CycleRecapMerchantItem(BaseModel):
+    merchant: str
+    category: str
+    category_label: str
+    amount: float
+    transaction_count: int
+    share_percent: float
+
+
+class CycleRecapDayItem(BaseModel):
+    date: date
+    amount: float
+    transaction_count: int
+
+
+class CycleRecapResponse(BaseModel):
+    cycle_start: date
+    cycle_end: date
+    offset: int = 0
+    is_complete: bool = False
+    reference_date: Optional[date] = None
+    days_elapsed: int = 1
+    days_total: int = 30
+    days_remaining: int = 0
+    zero_spend_days: int = 0
+    monthly_income: float = 0.0
+    fixed_bills_total: float = 0.0
+    fixed_bills_items: List[CycleRecapFixedBillItem] = []
+    recurring_transactions_total: float = 0.0
+    target_savings_percent: float = 0.0
+    target_savings_amount: float = 0.0
+    initial_variable_pool: float = 0.0
+    gross_spent: float = 0.0
+    remaining_variable_pool: float = 0.0
+    average_daily_spent: float = 0.0
+    projected_total_spent: float = 0.0
+    projected_net_savings: float = 0.0
+    biggest_day_date: Optional[date] = None
+    biggest_day_spent: float = 0.0
+    total_spent: float = 0.0
+    transaction_count: int = 0
+    median_daily_spend: float = 0.0
+    net_savings_achieved: float = 0.0
+    savings_rate_achieved: float = 0.0
+    round_up_savings: float = 0.0
+    refunds_received: float = 0.0
+    previous_cycle_spent: float = 0.0
+    vs_previous_percent: Optional[float] = None
+    regularity_score: int = 100
+    top_merchants: List[CycleRecapTopItem] = []
+    top_categories: List[CycleRecapTopItem] = []
+    categories_breakdown: List[CycleRecapCategoryItem] = []
+    merchants_breakdown: List[CycleRecapMerchantItem] = []
+    daily_spending: List[CycleRecapDayItem] = []
+    transactions: List[TransactionRead] = []
+    highlight: str = ""
+
+
+# ============================================================================
+# BUDGETS HEBDOMADAIRES, MENUS DE LA SEMAINE & LISTE DE COURSES
+# ============================================================================
+
+WeeklyBudgetScope = Literal[
+    "ALL",
+    "FOOD",
+    "Dining",
+    "Groceries",
+    "Transport",
+    "Utilities",
+    "Entertainment",
+    "Shopping",
+    "Health",
+    "Subscriptions",
+    "Other",
+]
+MealSlotType = Literal["morning", "noon", "evening"]
+MealOriginType = Literal["home", "crous", "out", "skip"]
+
+
+def normalize_weekly_budget_category(value: object) -> str:
+    raw = str(value or "").strip().upper()
+    if raw in ("ALL", "GLOBAL", "TOUT"):
+        return "ALL"
+    if raw in ("FOOD", "NOURRITURE", "ALIMENTATION"):
+        return "FOOD"
+    return normalize_category(value)
+
+
+class WeeklyBudgetCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=80)
+    category: WeeklyBudgetScope = "FOOD"
+    weekly_limit: float = Field(..., gt=0)
+    is_active: bool = True
+
+    @field_validator("category", mode="before")
+    @classmethod
+    def coerce_weekly_cat(cls, v: object) -> str:
+        return normalize_weekly_budget_category(v)
+
+
+class WeeklyBudgetUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    category: Optional[WeeklyBudgetScope] = None
+    weekly_limit: Optional[float] = Field(default=None, gt=0)
+    is_active: Optional[bool] = None
+
+    @field_validator("category", mode="before")
+    @classmethod
+    def coerce_weekly_cat(cls, v: object) -> Optional[str]:
+        if v is None:
+            return None
+        return normalize_weekly_budget_category(v)
+
+
+class WeeklyBudgetRead(BaseModel):
+    id: int
+    name: str
+    category: WeeklyBudgetScope
+    category_label: str
+    weekly_limit: float
+    is_active: bool
+    spent_this_week: float = 0.0
+    previous_week_spent: float = 0.0
+    vs_previous_percent: Optional[float] = None
+    remaining: float = 0.0
+    daily_target: float = 0.0
+    daily_allowance_remaining: float = 0.0
+    equivalent_monthly_4w: float = 0.0
+    equivalent_monthly_real: float = 0.0
+    progress_percent: float = 0.0
+    status: Literal["ok", "warning", "overrun"] = "ok"
+
+
+class MealPlanUpsert(BaseModel):
+    week_start: date
+    day_of_week: int = Field(..., ge=0, le=6)
+    slot: MealSlotType
+    meal_name: str = Field(..., min_length=1, max_length=120)
+    meal_type: MealOriginType = "home"
+    estimated_cost: float = Field(default=0.0, ge=0)
+    ingredients: Optional[str] = Field(default=None, max_length=300)
+    is_prepared: bool = False
+
+
+class MealPlanEntryRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    week_start: date
+    day_of_week: int
+    slot: MealSlotType
+    meal_name: str
+    meal_type: MealOriginType
+    estimated_cost: float
+    ingredients: Optional[str] = None
+    is_prepared: bool = False
+
+
+class MealCopyPreviousRequest(BaseModel):
+    week_start: date
+    overwrite: bool = False
+
+
+class MealWeekActionRequest(BaseModel):
+    week_start: date
+
+
+class WeeklyShoppingItemCreate(BaseModel):
+    week_start: date
+    name: str = Field(..., min_length=1, max_length=120)
+    quantity: Optional[str] = Field(default=None, max_length=60)
+    estimated_price: float = Field(default=0.0, ge=0)
+    is_checked: bool = False
+    source_meal: Optional[str] = Field(default=None, max_length=120)
+
+
+class WeeklyShoppingItemUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    quantity: Optional[str] = Field(default=None, max_length=60)
+    estimated_price: Optional[float] = Field(default=None, ge=0)
+    is_checked: Optional[bool] = None
+
+
+class WeeklyShoppingItemRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    week_start: date
+    name: str
+    quantity: Optional[str] = None
+    estimated_price: float
+    is_checked: bool = False
+    source_meal: Optional[str] = None
+
+
+class WeeklyShoppingFromMealsResponse(BaseModel):
+    added_count: int
+    items: List[WeeklyShoppingItemRead]
+
+
+class WeeklyShoppingCheckoutRequest(BaseModel):
+    week_start: date
+    merchant: str = Field(default="Courses semaine", min_length=1, max_length=100)
+    amount: Optional[float] = Field(default=None, gt=0)
+    only_checked: bool = False
+    account_id: Optional[int] = None
+    tx_date: Optional[date] = None
+
+
+class WeeklyShoppingCheckoutResponse(BaseModel):
+    transaction: TransactionRead
+    checked_items_count: int
+    new_bank_balance: float
+
+
+class WeeklyDayBreakdownItem(BaseModel):
+    date: date
+    day_of_week: int
+    day_label: str
+    total_spent: float
+    food_spent: float
+    planned_meals_cost: float
+    planned_meals_count: int
+
+
+class WeeklyFoodKPI(BaseModel):
+    food_weekly_limit: Optional[float] = None
+    actual_food_spent: float = 0.0
+    planned_meals_count: int = 0
+    covered_slots_count: int = 0
+    total_slots: int = 21
+    unplanned_slots_count: int = 21
+    prepared_meals_count: int = 0
+    crous_meals_count: int = 0
+    home_meals_count: int = 0
+    out_meals_count: int = 0
+    skip_meals_count: int = 0
+    planned_home_meals_cost: float = 0.0
+    planned_out_and_crous_cost: float = 0.0
+    planned_meals_total_cost: float = 0.0
+    shopping_list_total: float = 0.0
+    shopping_checked_total: float = 0.0
+    shopping_items_count: int = 0
+    shopping_checked_count: int = 0
+    projected_week_food_cost: float = 0.0
+    average_planned_meal_cost: float = 0.0
+    remaining_vs_actual: Optional[float] = None
+    remaining_vs_projected: Optional[float] = None
+    max_cost_per_unplanned_meal: Optional[float] = None
+
+
+class WeeklyOverviewResponse(BaseModel):
+    week_start: date
+    week_end: date
+    is_current_week: bool
+    days_remaining_in_week: int
+    weekly_budgets: List[WeeklyBudgetRead]
+    daily_breakdown: List[WeeklyDayBreakdownItem]
+    meals: List[MealPlanEntryRead]
+    shopping_items: List[WeeklyShoppingItemRead]
+    food_kpi: WeeklyFoodKPI
+
+
 

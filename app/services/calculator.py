@@ -1,11 +1,23 @@
 import calendar
 from datetime import date, timedelta
+from decimal import Decimal, ROUND_HALF_UP
 import math
+import re
 import statistics
-from typing import Dict, List, Optional, Tuple
+import unicodedata
+from typing import Dict, List, Optional, Tuple, Union
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 from app.models import Account, SavingsGoal, Transaction
+
+
+def round_money(value: Union[float, int, str, Decimal]) -> float:
+    """
+    Arrondi monétaire déterministe au centime (ROUND_HALF_UP via Decimal) pour éviter
+    les erreurs d'arrondi virgule flottante IEEE 754 (ex: 0.1 + 0.2 -> 0.30).
+    """
+    d = Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return float(d)
 from app.schemas import (
     BalancePredictionRequest,
     BalancePredictionResponse,
@@ -30,15 +42,22 @@ def _add_months(year: int, month: int, delta: int) -> Tuple[int, int]:
     return total // 12, (total % 12) + 1
 
 
-def budget_scope_filter():
+def budget_account_filter():
     """
     Restreint les dépenses aux comptes inclus dans le budget (comptes courants, espèces).
     Les opérations sans compte (anciennes données) sont rattachées au compte principal.
     """
     budget_ids = select(Account.id).where(Account.include_in_budget.is_(True))
+    return or_(Transaction.account_id.is_(None), Transaction.account_id.in_(budget_ids))
+
+
+def budget_scope_filter():
+    """
+    Opérations comptées dans le suivi budgétaire du cycle (comptes budget et non marquées hors budget).
+    """
     return and_(
-        or_(Transaction.account_id.is_(None), Transaction.account_id.in_(budget_ids)),
-        # Opérations marquées « hors budget » : conservées mais comptées dans aucun cycle
+        budget_account_filter(),
+        # Opérations marquées « hors budget » : conservées mais exclues des enveloppes et stats de dépenses
         Transaction.exclude_from_budget.is_(False),
     )
 
@@ -51,6 +70,27 @@ def budget_date_expr():
 
 def effective_budget_date(tx: Transaction) -> date:
     return tx.budget_date or tx.date
+
+
+_INCOME_CREDIT_RE = re.compile(
+    r"\b(salaire|paie|paye|revenu|bourse|caf|apl|france\s*travail|pole\s*emploi|allocation|indemnite)\b"
+)
+_REFUND_HINT_RE = re.compile(r"\b(remboursement|avoir|retour|retrocession)\b")
+
+
+def is_income_credit_tx(raw_text: Optional[str], clean_merchant: Optional[str], amount: float) -> bool:
+    """Identifie un crédit entrant de type revenu/salaire (distinct d'un remboursement d'achat)."""
+    if amount >= 0:
+        return False
+    combined = f"{clean_merchant or ''} {raw_text or ''}".strip().lower()
+    if not combined:
+        return False
+    ascii_text = "".join(
+        c for c in unicodedata.normalize("NFKD", combined) if not unicodedata.combining(c)
+    )
+    if _REFUND_HINT_RE.search(ascii_text):
+        return False
+    return bool(_INCOME_CREDIT_RE.search(ascii_text))
 
 
 class BudgetEngine:
@@ -87,8 +127,8 @@ class BudgetEngine:
 
     @staticmethod
     def get_cycle_spent_liquid(db: Session, cycle_start: date, cycle_end: date) -> float:
-        total = (
-            db.query(func.sum(func.abs(Transaction.amount)))
+        rows = (
+            db.query(Transaction.amount, Transaction.raw_text, Transaction.clean_merchant)
             .filter(
                 budget_date_expr() >= cycle_start,
                 budget_date_expr() <= cycle_end,
@@ -96,16 +136,48 @@ class BudgetEngine:
                 Transaction.amount.isnot(None),
                 budget_scope_filter(),
             )
-            .scalar()
+            .all()
         )
-        return round(float(total), 2) if total is not None else 0.0
+        total = 0.0
+        for amt, raw_t, merch in rows:
+            val = float(amt)
+            if is_income_credit_tx(raw_t, merch, val):
+                continue
+            total += val
+        return round_money(max(0.0, total))
+
+    @staticmethod
+    def get_cycle_excluded_liquid(db: Session, cycle_start: date, cycle_end: date) -> float:
+        """
+        Sorties nettes « hors budget » sur les comptes du budget pour le cycle donné
+        (informatif : retirées uniquement du solde total en banque, pas du reste à vivre du mois).
+        """
+        rows = (
+            db.query(Transaction.amount, Transaction.raw_text, Transaction.clean_merchant)
+            .filter(
+                budget_date_expr() >= cycle_start,
+                budget_date_expr() <= cycle_end,
+                Transaction.is_recurring.is_(False),
+                Transaction.amount.isnot(None),
+                budget_account_filter(),
+                Transaction.exclude_from_budget.is_(True),
+            )
+            .all()
+        )
+        total = 0.0
+        for amt, raw_t, merch in rows:
+            val = float(amt)
+            if is_income_credit_tx(raw_t, merch, val):
+                continue
+            total += val
+        return round_money(max(0.0, total))
 
     @staticmethod
     def get_cycle_round_up_savings(db: Session, cycle_start: date, cycle_end: date) -> float:
         """
         Idée #3 (Micro-épargne par arrondi à l'euro supérieur) :
         Pour chaque dépense variable du cycle (ex: 9.80€ -> 0.20€, 6.44€ -> 0.56€),
-        calcule la somme des centimes arrondis à l'euro supérieur.
+        calcule la somme des centimes arrondis à l'euro supérieur (ignore les remboursements < 0).
         """
         rows = (
             db.query(Transaction.amount)
@@ -120,10 +192,12 @@ class BudgetEngine:
         )
         total_round_up = 0.0
         for (amt,) in rows:
-            val = round(abs(float(amt)), 2)
-            diff = round(math.ceil(val) - val, 2)
+            if float(amt) <= 0:
+                continue
+            val = round_money(float(amt))
+            diff = round_money(math.ceil(val) - val)
             total_round_up += diff
-        return round(total_round_up, 2)
+        return round_money(total_round_up)
 
     @staticmethod
     def get_daily_burn_rate_stats(
@@ -154,13 +228,14 @@ class BudgetEngine:
             .all()
         )
 
-        window_txs = cycle_txs
-        if not window_txs:
-            window_start = ref_date - timedelta(days=30)
-            window_txs = (
-                db.query(Transaction)
+        window_txs = [
+            t
+            for t in (
+                cycle_txs
+                if cycle_txs
+                else db.query(Transaction)
                 .filter(
-                    budget_date_expr() >= window_start,
+                    budget_date_expr() >= ref_date - timedelta(days=30),
                     budget_date_expr() <= ref_date,
                     Transaction.is_recurring.is_(False),
                     Transaction.amount.isnot(None),
@@ -168,6 +243,9 @@ class BudgetEngine:
                 )
                 .all()
             )
+            if not is_income_credit_tx(t.raw_text, t.clean_merchant, float(t.amount))
+        ]
+        if not cycle_txs:
             days_elapsed = 30
 
         if not window_txs:
@@ -179,9 +257,10 @@ class BudgetEngine:
                 "unamortized_bulk_excess": 0.0,
             }
 
-        amounts = [round(abs(float(t.amount)), 2) for t in window_txs if abs(float(t.amount)) > 0]
-        total_spent = round(sum(amounts), 2)
-        raw_mean = round(total_spent / float(days_elapsed), 2)
+        amounts = [round_money(float(t.amount)) for t in window_txs if float(t.amount) > 0]
+        net_spent = max(0.0, sum(round_money(float(t.amount)) for t in window_txs))
+        total_spent = round_money(net_spent)
+        raw_mean = round_money(total_spent / float(days_elapsed))
 
         small_amounts = [a for a in amounts if a < 35.0]
         baseline_tx_median = (
@@ -194,7 +273,7 @@ class BudgetEngine:
         bulk_total = 0.0
 
         for t in window_txs:
-            amt = round(abs(float(t.amount)), 2)
+            amt = round_money(float(t.amount))
             if amt <= 0:
                 continue
             is_grocery_haul = (t.category == "Groceries" and amt >= 30.0)
@@ -202,7 +281,7 @@ class BudgetEngine:
             if is_grocery_haul or is_large_spike:
                 bulk_total += amt
             else:
-                routine_by_day[effective_budget_date(t)] = round(routine_by_day.get(effective_budget_date(t), 0.0) + amt, 2)
+                routine_by_day[effective_budget_date(t)] = round_money(routine_by_day.get(effective_budget_date(t), 0.0) + amt)
 
         # Si le cycle vient de commencer avec uniquement un gros plein de courses,
         # chercher la médiane courante sur les 30 derniers jours
@@ -220,11 +299,11 @@ class BudgetEngine:
                 .all()
             )
             for t in recent_txs:
-                amt = round(abs(float(t.amount)), 2)
+                amt = round_money(float(t.amount))
                 if amt <= 0:
                     continue
                 if not ((t.category == "Groceries" and amt >= 30.0) or amt >= 45.0):
-                    routine_by_day[effective_budget_date(t)] = round(routine_by_day.get(effective_budget_date(t), 0.0) + amt, 2)
+                    routine_by_day[effective_budget_date(t)] = round_money(routine_by_day.get(effective_budget_date(t), 0.0) + amt)
 
         median_daily = (
             round(float(statistics.median(routine_by_day.values())), 2)
@@ -260,6 +339,8 @@ class BudgetEngine:
         base_liquid_pool = data.monthly_income - base_savings - data.fixed_bills
 
         effective_round_up = round_up_savings if data.round_up_savings_enabled else 0.0
+        # Les opérations « hors budget » sortent uniquement de la somme totale du compte,
+        # sans diminuer le reste à vivre mensuel ni les dotations du cycle.
         net_cycle_pool = base_liquid_pool - data.upcoming_event_reserves - effective_round_up
 
         cycle_start = None
@@ -306,12 +387,19 @@ class BudgetEngine:
         raw_limit = round(daily_limit, 2)
         effective_limit = max(0.0, raw_limit)
         daily_deficit = round(abs(raw_limit), 2) if raw_limit < 0 else 0.0
+        avg_remaining_daily = round(max(0.0, remaining_pool) / float(remaining_days), 2)
 
         return BudgetCalculationResponse(
             daily_liquid_limit=effective_limit,
             total_savings_amount=round(total_savings_with_extras, 2),
             remaining_liquid_pool=round(remaining_pool, 2),
             database_spent_total=round(data.already_spent_liquid, 2),
+            excluded_cycle_spent=round(data.excluded_cycle_spent, 2),
+            monthly_income=round(data.monthly_income, 2),
+            fixed_bills_total=round(data.fixed_bills, 2),
+            base_savings_amount=round(base_savings, 2),
+            initial_monthly_pool=round(net_cycle_pool, 2),
+            average_remaining_daily=avg_remaining_daily,
             cycle_start=cycle_start,
             cycle_end=cycle_end,
             remaining_days_in_cycle=remaining_days,

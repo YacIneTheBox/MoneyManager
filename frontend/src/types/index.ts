@@ -33,6 +33,8 @@ export interface BudgetSettings {
   round_up_savings_enabled: boolean;
   preferred_llm_model: string;
   preferred_vision_model: string;
+  onboarding_completed?: boolean;
+  auto_lock_minutes?: number;
 }
 
 export type AIProvider = 'ollama' | 'openai' | 'groq' | 'mistral' | 'custom';
@@ -90,6 +92,12 @@ export interface BudgetCalculationResponse {
   total_savings_amount: number;
   remaining_liquid_pool: number;
   database_spent_total: number;
+  excluded_cycle_spent?: number;
+  monthly_income?: number;
+  fixed_bills_total?: number;
+  base_savings_amount?: number;
+  initial_monthly_pool?: number;
+  average_remaining_daily?: number;
   cycle_start?: string;
   cycle_end?: string;
   remaining_days_in_cycle?: number;
@@ -115,10 +123,12 @@ export interface Transaction {
   category: CategoryType;
   is_recurring: boolean;
   account_id: number | null;
-  /** Hors budget : gardée dans l'historique et le solde, comptée dans aucun cycle */
+  /** Hors budget : retirée uniquement de la somme totale du compte, sans diminuer le reste à vivre du mois */
   exclude_from_budget: boolean;
   /** Date utilisée pour le cycle budgétaire si l'opération est rattachée à un autre cycle */
   budget_date: string | null;
+  /** Étiquettes #tag extraites du libellé */
+  tags?: string[];
 }
 
 export type BudgetScopeMode = 'normal' | 'excluded' | 'previous_cycle' | 'next_cycle';
@@ -166,6 +176,25 @@ export interface BankConfig {
   has_private_key: boolean;
   redirect_url: string;
   default_redirect_url: string;
+  recommended_https_redirect_url: string;
+  include_pending: boolean;
+}
+
+export interface BankConfigTestResponse {
+  ok: boolean;
+  message: string;
+  institutions_count: number;
+  redirect_url: string;
+  redirect_is_https: boolean;
+  warnings: string[];
+}
+
+export interface BankCallbackCompleteResponse {
+  connection_id: number;
+  aspsp_name: string;
+  status: string;
+  account_count: number;
+  message: string;
 }
 
 export interface BankInstitution {
@@ -197,7 +226,46 @@ export type AssistantIntent =
   | 'daily_target'
   | 'projection'
   | 'purchase'
+  | 'fixed_bills'
+  | 'savings_goals'
+  | 'upcoming_events'
+  | 'net_worth'
+  | 'comparison'
+  | 'breakdown'
+  | 'action_proposal'
   | 'unknown';
+
+export type AssistantActionKind =
+  | 'add_expense'
+  | 'add_fixed_bill'
+  | 'add_savings_goal'
+  | 'add_calendar_event';
+
+export interface AssistantProposedAction {
+  kind: AssistantActionKind;
+  button_label: string;
+  summary: string;
+  payload: Record<string, unknown>;
+}
+
+export interface AssistantConversationContext {
+  previous_intent?: AssistantIntent | null;
+  previous_category?: string | null;
+  previous_categories?: string[] | null;
+  previous_merchant?: string | null;
+  previous_start?: string | null;
+  previous_end?: string | null;
+  previous_item?: string | null;
+  previous_amount?: number | null;
+}
+
+export interface AssistantMatchedTransaction {
+  id: number;
+  date: string;
+  clean_merchant: string;
+  amount: number;
+  category: string;
+}
 
 export interface AssistantAnswer {
   intent: AssistantIntent;
@@ -213,12 +281,16 @@ export interface AssistantAnswer {
   details: string[];
   transaction_count: number;
   transaction_ids: number[];
+  matched_transactions?: AssistantMatchedTransaction[];
   period_start: string | null;
   period_end: string | null;
   target_date: string | null;
   daily_pace: number | null;
   event_reserves: number;
   suggestions: string[];
+  query_context?: AssistantConversationContext | null;
+  ai_warning?: string | null;
+  proposed_action?: AssistantProposedAction | null;
 }
 
 export interface BalancePoint {
@@ -311,8 +383,10 @@ export interface PreviewTransactionItem {
   suspicion_reason?: string;
 }
 
+export type IngestionSourceType = 'csv' | 'pdf' | 'image' | 'text';
+
 export interface IngestionPreviewResponse {
-  source_type: 'csv' | 'pdf' | 'image';
+  source_type: IngestionSourceType;
   items: PreviewTransactionItem[];
   duplicate_count: number;
   suspicious_count: number;
@@ -320,7 +394,7 @@ export interface IngestionPreviewResponse {
 }
 
 export interface BulkIngestionResponse {
-  source_type: 'csv' | 'pdf' | 'image';
+  source_type: IngestionSourceType;
   imported_count: number;
   skipped_count: number;
   transactions: Transaction[];
@@ -457,5 +531,339 @@ export interface VaultStatusResponse {
 export interface VaultUnlockResponse {
   token: string;
   expires_in_seconds: number;
+}
+
+export interface DetectedSubscription {
+  merchant: string;
+  category: CategoryType;
+  average_amount: number;
+  last_amount: number;
+  occurrence_count: number;
+  already_in_fixed_bills: boolean;
+  price_increase_percent: number | null;
+}
+
+export interface CategoryPaceAlert {
+  category: CategoryType;
+  category_label: string;
+  current_cycle_spent: number;
+  previous_cycle_spent: number;
+  projected_cycle_spent: number;
+  delta_percent: number;
+  status: 'ok' | 'warning' | 'overrun';
+  message: string;
+}
+
+export interface TagSpendSummary {
+  tag: string;
+  total: number;
+  count: number;
+}
+
+export interface PendingAdvanceItem {
+  id: number;
+  date: string;
+  clean_merchant: string;
+  amount: number;
+  person_or_note?: string | null;
+}
+
+export interface BudgetInsightsResponse {
+  detected_subscriptions: DetectedSubscription[];
+  category_alerts: CategoryPaceAlert[];
+  refunds_total_cycle: number;
+  tags_summary: TagSpendSummary[];
+  pending_advances?: PendingAdvanceItem[];
+  pending_advances_total?: number;
+}
+
+export interface TransactionBulkActionRequest {
+  transaction_ids: number[];
+  action: 'delete' | 'set_category' | 'set_budget_scope' | 'add_tag';
+  category?: CategoryType;
+  budget_scope?: BudgetScopeMode;
+  tag?: string;
+}
+
+export interface TransactionBulkActionResponse {
+  affected_count: number;
+  action: string;
+  new_bank_balance: number;
+}
+
+export interface EncryptionKeyInfo {
+  encryption_enabled: boolean;
+  sqlcipher_available: boolean;
+  key_source: 'env' | 'file' | 'disabled';
+  key_file_path: string | null;
+  key_fingerprint: string | null;
+}
+
+export interface EncryptedBackupBundle {
+  format: string;
+  kdf: string;
+  iterations: number;
+  cipher: string;
+  created_at: string;
+  salt: string;
+  nonce: string;
+  ciphertext: string;
+}
+
+export interface BackupRestoreResponse {
+  restored_accounts: number;
+  restored_transactions: number;
+  restored_fixed_bills: number;
+  restored_savings_goals: number;
+  restored_calendar_events: number;
+  restored_merchant_rules: number;
+  new_bank_balance: number;
+}
+
+export interface OnboardingStatus {
+  needs_onboarding: boolean;
+  has_data: boolean;
+  onboarding_completed: boolean;
+}
+
+export interface OnboardingCompletePayload {
+  monthly_income: number;
+  payday_day: number;
+  current_bank_balance: number;
+  savings_target_percent: number;
+  fixed_bills_items?: { name: string; amount: number; category: CategoryType }[];
+  savings_account_balance?: number | null;
+}
+
+export interface DemoSeedResponse {
+  accounts_created: number;
+  transactions_created: number;
+  fixed_bills_created: number;
+  savings_goals_created: number;
+  events_created: number;
+  category_budgets_created: number;
+  new_bank_balance: number;
+}
+
+export interface TransactionSplitResponse {
+  personal_transaction: Transaction;
+  advance_transaction: Transaction;
+  advanced_amount: number;
+}
+
+export interface AdvanceSettleResponse {
+  settled_advance: Transaction;
+  reimbursement_transaction: Transaction;
+  new_bank_balance: number;
+}
+
+export interface CategoryBudget {
+  id: number;
+  category: CategoryType;
+  category_label: string;
+  monthly_limit: number;
+  spent_this_cycle: number;
+  remaining: number;
+  progress_percent: number;
+  status: 'ok' | 'warning' | 'overrun';
+}
+
+export interface Profile {
+  id: string;
+  name: string;
+  is_default: boolean;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface ProfilesListResponse {
+  active_profile_id: string;
+  profiles: Profile[];
+}
+
+export interface CycleRecapTopItem {
+  label: string;
+  amount: number;
+  share_percent: number;
+}
+
+export interface CycleRecapFixedBillItem {
+  id: number;
+  name: string;
+  category: CategoryType | string;
+  category_label: string;
+  amount: number;
+}
+
+export interface CycleRecapCategoryItem {
+  category: CategoryType | string;
+  category_label: string;
+  amount: number;
+  gross_amount: number;
+  refunded_amount: number;
+  transaction_count: number;
+  share_percent: number;
+  monthly_limit: number | null;
+  limit_progress_percent: number | null;
+  previous_cycle_amount: number;
+  vs_previous_percent: number | null;
+}
+
+export interface CycleRecapMerchantItem {
+  merchant: string;
+  category: CategoryType | string;
+  category_label: string;
+  amount: number;
+  transaction_count: number;
+  share_percent: number;
+}
+
+export interface CycleRecapDayItem {
+  date: string;
+  amount: number;
+  transaction_count: number;
+}
+
+export interface CycleRecapResponse {
+  cycle_start: string;
+  cycle_end: string;
+  offset: number;
+  is_complete: boolean;
+  reference_date?: string | null;
+  days_elapsed?: number;
+  days_total?: number;
+  days_remaining?: number;
+  zero_spend_days?: number;
+  monthly_income?: number;
+  fixed_bills_total?: number;
+  fixed_bills_items?: CycleRecapFixedBillItem[];
+  recurring_transactions_total?: number;
+  target_savings_percent?: number;
+  target_savings_amount?: number;
+  initial_variable_pool?: number;
+  gross_spent?: number;
+  remaining_variable_pool?: number;
+  average_daily_spent?: number;
+  projected_total_spent?: number;
+  projected_net_savings?: number;
+  biggest_day_date?: string | null;
+  biggest_day_spent?: number;
+  total_spent: number;
+  transaction_count: number;
+  median_daily_spend: number;
+  net_savings_achieved: number;
+  savings_rate_achieved: number;
+  round_up_savings: number;
+  refunds_received: number;
+  previous_cycle_spent: number;
+  vs_previous_percent: number | null;
+  regularity_score: number;
+  top_merchants: CycleRecapTopItem[];
+  top_categories: CycleRecapTopItem[];
+  categories_breakdown?: CycleRecapCategoryItem[];
+  merchants_breakdown?: CycleRecapMerchantItem[];
+  daily_spending?: CycleRecapDayItem[];
+  transactions?: Transaction[];
+  highlight: string;
+}
+
+// Budgets hebdomadaires, menus de la semaine & liste de courses
+export type WeeklyBudgetScope = 'ALL' | 'FOOD' | CategoryType;
+export type MealSlotType = 'morning' | 'noon' | 'evening';
+export type MealOriginType = 'home' | 'crous' | 'out' | 'skip';
+
+export interface WeeklyBudget {
+  id: number;
+  name: string;
+  category: WeeklyBudgetScope;
+  category_label: string;
+  weekly_limit: number;
+  is_active: boolean;
+  spent_this_week: number;
+  previous_week_spent: number;
+  vs_previous_percent: number | null;
+  remaining: number;
+  daily_target: number;
+  daily_allowance_remaining: number;
+  equivalent_monthly_4w: number;
+  equivalent_monthly_real: number;
+  progress_percent: number;
+  status: 'ok' | 'warning' | 'overrun';
+}
+
+export interface MealPlanEntry {
+  id: number;
+  week_start: string;
+  day_of_week: number;
+  slot: MealSlotType;
+  meal_name: string;
+  meal_type: MealOriginType;
+  estimated_cost: number;
+  ingredients: string | null;
+  is_prepared: boolean;
+}
+
+export interface WeeklyShoppingItem {
+  id: number;
+  week_start: string;
+  name: string;
+  quantity: string | null;
+  estimated_price: number;
+  is_checked: boolean;
+  source_meal: string | null;
+}
+
+export interface WeeklyDayBreakdownItem {
+  date: string;
+  day_of_week: number;
+  day_label: string;
+  total_spent: number;
+  food_spent: number;
+  planned_meals_cost: number;
+  planned_meals_count: number;
+}
+
+export interface WeeklyFoodKPI {
+  food_weekly_limit: number | null;
+  actual_food_spent: number;
+  planned_meals_count: number;
+  covered_slots_count: number;
+  total_slots: number;
+  unplanned_slots_count: number;
+  prepared_meals_count: number;
+  crous_meals_count: number;
+  home_meals_count: number;
+  out_meals_count: number;
+  skip_meals_count: number;
+  planned_home_meals_cost: number;
+  planned_out_and_crous_cost: number;
+  planned_meals_total_cost: number;
+  shopping_list_total: number;
+  shopping_checked_total: number;
+  shopping_items_count: number;
+  shopping_checked_count: number;
+  projected_week_food_cost: number;
+  average_planned_meal_cost: number;
+  remaining_vs_actual: number | null;
+  remaining_vs_projected: number | null;
+  max_cost_per_unplanned_meal: number | null;
+}
+
+export interface WeeklyOverviewResponse {
+  week_start: string;
+  week_end: string;
+  is_current_week: boolean;
+  days_remaining_in_week: number;
+  weekly_budgets: WeeklyBudget[];
+  daily_breakdown: WeeklyDayBreakdownItem[];
+  meals: MealPlanEntry[];
+  shopping_items: WeeklyShoppingItem[];
+  food_kpi: WeeklyFoodKPI;
+}
+
+export interface WeeklyShoppingCheckoutResponse {
+  transaction: Transaction;
+  checked_items_count: number;
+  new_bank_balance: number;
 }
 

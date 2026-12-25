@@ -3,14 +3,9 @@ import { LineChart, Table2 } from 'lucide-react';
 import { useBudget } from '../../context/BudgetContext';
 import { api } from '../../services/api';
 import { BalanceHistory } from '../../types';
+import { AURA_THEME_EVENT } from '../../utils/theme';
 
-// Couleur de série validée (OKLCH L 0.48–0.67, ≥ 3:1) sur la surface sombre #0E1117 ;
-// le jaune de l'interface (#FACC15) est trop clair pour une marque de données.
-const SERIES = '#C28404';
-const GRID = '#232A38';
-const SURFACE = '#0E1117';
-
-const HEIGHT = 230;
+const HEIGHT = 210;
 const M = { top: 16, right: 16, bottom: 28, left: 52 };
 
 const parse = (iso: string) => new Date(`${iso}T00:00:00`);
@@ -22,7 +17,6 @@ const fmtDay = (iso: string) => parse(iso).toLocaleDateString('fr-FR', { day: 'n
 const fmtLongDay = (iso: string) =>
   parse(iso).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
 
-/** Graduations « rondes » (1, 2, 2.5, 5 × 10^n) couvrant [min, max] */
 const niceTicks = (min: number, max: number, count = 4): number[] => {
   if (min === max) {
     min -= 50;
@@ -43,15 +37,30 @@ interface Hover {
   kind: 'recorded' | 'estimated' | 'projection';
 }
 
-export const BalanceChart: React.FC = () => {
-  const { transactions, settings } = useBudget();
+export const BalanceChart: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
+  const { transactions, settings, privacyMode } = useBudget();
   const [data, setData] = useState<BalanceHistory | null>(null);
   const [error, setError] = useState(false);
-  const [width, setWidth] = useState(720);
+  const [width, setWidth] = useState(680);
   const [hover, setHover] = useState<Hover | null>(null);
   const [showTable, setShowTable] = useState(false);
+  const [isDark, setIsDark] = useState(() =>
+    typeof document !== 'undefined' ? document.documentElement.classList.contains('theme-dark') : false
+  );
   const observer = useRef<ResizeObserver | null>(null);
-  // Ref par callback : le conteneur n'existe qu'une fois les données chargées (squelette avant)
+
+  const SERIES = isDark ? '#34D399' : '#059669';
+  const GRID = isDark ? '#252E3F' : '#DCE2EA';
+  const SURFACE = isDark ? '#131822' : '#FFFFFF';
+  const maskEur = (v: number) => (privacyMode ? '•••• €' : fmtEur(v));
+  const maskTick = (v: number) => (privacyMode ? '••••' : fmtTick(v));
+
+  useEffect(() => {
+    const onTheme = () => setIsDark(document.documentElement.classList.contains('theme-dark'));
+    window.addEventListener(AURA_THEME_EVENT, onTheme);
+    return () => window.removeEventListener(AURA_THEME_EVENT, onTheme);
+  }, []);
+
   const wrapRef = React.useCallback((el: HTMLDivElement | null) => {
     observer.current?.disconnect();
     observer.current = null;
@@ -61,7 +70,6 @@ export const BalanceChart: React.FC = () => {
     observer.current.observe(el);
   }, []);
 
-  // Recharge quand les opérations ou le solde changent
   useEffect(() => {
     let alive = true;
     api
@@ -98,11 +106,9 @@ export const BalanceChart: React.FC = () => {
     return { x, y, ticks, actualPath, areaPath, projPath, last, totalDays, innerW, yMin };
   }, [data, width]);
 
-  if (error) {
-    return null; // le reste du tableau de bord reste utilisable
-  }
+  if (error) return null;
   if (!data || !geo) {
-    return <div className="skeleton h-[300px]" aria-label="Chargement du graphique du solde" />;
+    return <div className="skeleton h-[230px]" aria-label="Chargement du graphique du solde" />;
   }
 
   const projEnd = data.projection[data.projection.length - 1];
@@ -119,51 +125,46 @@ export const BalanceChart: React.FC = () => {
   };
 
   const showZero = geo.yMin < 0;
-  const midTicks = [data.cycle_start, data.today, data.cycle_end].filter(
-    (d, i, arr) => arr.indexOf(d) === i
-  );
+  const midTicks = [data.cycle_start, data.today, data.cycle_end].filter((d, i, arr) => arr.indexOf(d) === i);
 
   return (
-    <div className="bg-obsidian-900 rounded-2xl p-5 border border-obsidian-800">
-      <div className="flex flex-wrap items-start justify-between gap-3 mb-3">
-        <div>
-          <h3 className="font-bold text-sm text-white flex items-center gap-2">
-            <LineChart className="w-4 h-4 text-gold-400" />
-            Solde du compte
-          </h3>
-          <p className="text-[11px] text-slate-400 mt-0.5">
-            Cycle du {fmtDay(data.cycle_start)} au {fmtDay(data.cycle_end)} · projection à ton rythme actuel (
-            {fmtEur(data.daily_pace)}/jour)
-          </p>
+    <div className={embedded ? 'pt-3 border-t border-obsidian-800/80' : 'bg-white rounded-3xl p-6 border border-obsidian-800 shadow-sm'}>
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
+        <div className="flex items-center gap-2 text-xs text-slate-500">
+          <LineChart className="w-4 h-4 text-[#146C43]" />
+          <span className="font-semibold text-[#14181F]">Trajectoire du solde</span>
+          <span className="hidden sm:inline">
+            · {fmtDay(data.cycle_start)} → {fmtDay(data.cycle_end)}
+          </span>
         </div>
-        <div className="flex items-center gap-4 text-[11px] text-slate-400">
+        <div className="flex items-center gap-4 text-[11px] text-slate-500">
           <span className="flex items-center gap-1.5">
-            <svg width="18" height="6" aria-hidden="true">
-              <line x1="0" y1="3" x2="18" y2="3" stroke={SERIES} strokeWidth="2" strokeLinecap="round" />
+            <svg width="16" height="6" aria-hidden="true">
+              <line x1="0" y1="3" x2="16" y2="3" stroke={SERIES} strokeWidth="2.2" strokeLinecap="round" />
             </svg>
-            Solde
+            Réel
           </span>
           <span className="flex items-center gap-1.5">
-            <svg width="18" height="6" aria-hidden="true">
-              <line x1="0" y1="3" x2="18" y2="3" stroke={SERIES} strokeWidth="2" strokeDasharray="4 3" opacity="0.75" />
+            <svg width="16" height="6" aria-hidden="true">
+              <line x1="0" y1="3" x2="16" y2="3" stroke={SERIES} strokeWidth="2" strokeDasharray="4 3" opacity="0.65" />
             </svg>
             Projection
           </span>
           <button
             onClick={() => setShowTable((v) => !v)}
-            className="flex items-center gap-1 text-slate-400 hover:text-gold-300"
+            className="flex items-center gap-1 text-slate-500 hover:text-[#146C43] font-medium"
             aria-pressed={showTable}
           >
-            <Table2 className="w-3.5 h-3.5" /> {showTable ? 'Graphique' : 'Tableau'}
+            <Table2 className="w-3.5 h-3.5" /> {showTable ? 'Courbe' : 'Tableau'}
           </button>
         </div>
       </div>
 
       <div ref={wrapRef} className="relative">
         {showTable ? (
-          <div className="max-h-[230px] overflow-y-auto text-xs">
+          <div className="max-h-[210px] overflow-y-auto text-xs">
             <table className="w-full">
-              <thead className="text-[10px] uppercase tracking-wider text-slate-500 font-mono">
+              <thead className="text-[10px] uppercase tracking-wider text-slate-400 font-mono">
                 <tr>
                   <th className="text-left py-1.5">Jour</th>
                   <th className="text-left py-1.5">Type</th>
@@ -173,11 +174,11 @@ export const BalanceChart: React.FC = () => {
               <tbody className="divide-y divide-obsidian-800 tabular-nums">
                 {series.map((p) => (
                   <tr key={`${p.kind}-${p.date}`}>
-                    <td className="py-1.5 text-slate-300 capitalize">{fmtLongDay(p.date)}</td>
+                    <td className="py-1.5 text-slate-700 capitalize">{fmtLongDay(p.date)}</td>
                     <td className="py-1.5 text-slate-500">
                       {p.kind === 'projection' ? 'Projection' : p.kind === 'recorded' ? 'Relevé' : 'Reconstitué'}
                     </td>
-                    <td className="py-1.5 text-right font-mono text-slate-200">{fmtEur(p.balance)}</td>
+                    <td className="py-1.5 text-right font-mono font-semibold text-[#14181F]">{maskEur(p.balance)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -188,37 +189,40 @@ export const BalanceChart: React.FC = () => {
             width={width}
             height={HEIGHT}
             role="img"
-            aria-label={`Solde du compte : ${fmtEur(geo.last.balance)} aujourd'hui, ${fmtEur(projEnd.balance)} projeté le ${fmtLongDay(projEnd.date)}.`}
+            aria-label={`Solde du compte : ${maskEur(geo.last.balance)} aujourd'hui, ${maskEur(projEnd.balance)} projeté le ${fmtLongDay(projEnd.date)}.`}
             className="block"
           >
-            {/* Grille horizontale + graduations */}
+            <defs>
+              <linearGradient id="nordic-balance-fill" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor={SERIES} stopOpacity="0.16" />
+                <stop offset="100%" stopColor={SERIES} stopOpacity="0.01" />
+              </linearGradient>
+            </defs>
             {geo.ticks.map((t) => (
               <g key={t}>
                 <line x1={M.left} x2={width - M.right} y1={geo.y(t)} y2={geo.y(t)} stroke={GRID} strokeWidth="1" />
-                <text x={M.left - 8} y={geo.y(t) + 3.5} textAnchor="end" className="fill-slate-500 text-[10px] tabular-nums">
-                  {fmtTick(t)}
+                <text x={M.left - 8} y={geo.y(t) + 3.5} textAnchor="end" className="fill-slate-400 text-[10px] tabular-nums">
+                  {maskTick(t)}
                 </text>
               </g>
             ))}
             {showZero && (
-              <line x1={M.left} x2={width - M.right} y1={geo.y(0)} y2={geo.y(0)} stroke="#5A667D" strokeWidth="1" />
+              <line x1={M.left} x2={width - M.right} y1={geo.y(0)} y2={geo.y(0)} stroke="#BE123C" strokeWidth="1" strokeDasharray="3 3" />
             )}
 
-            {/* Axe des jours : début, aujourd'hui, fin du cycle */}
             {midTicks.map((d) => (
               <text
                 key={d}
                 x={geo.x(d)}
                 y={HEIGHT - 8}
                 textAnchor={d === data.cycle_start ? 'start' : d === data.cycle_end ? 'end' : 'middle'}
-                className={`text-[10px] ${d === data.today ? 'fill-slate-300 font-semibold' : 'fill-slate-500'}`}
+                className={`text-[10px] ${d === data.today ? 'fill-[#14181F] font-semibold' : 'fill-slate-400'}`}
               >
                 {d === data.today ? "Aujourd'hui" : fmtDay(d)}
               </text>
             ))}
 
-            {/* Solde réel : voile + ligne ; projection en pointillés */}
-            <path d={geo.areaPath} fill={SERIES} opacity="0.1" />
+            <path d={geo.areaPath} fill="url(#nordic-balance-fill)" />
             {geo.projPath && (
               <path
                 d={geo.projPath}
@@ -227,38 +231,28 @@ export const BalanceChart: React.FC = () => {
                 strokeWidth="2"
                 strokeDasharray="5 4"
                 strokeLinecap="round"
-                opacity="0.75"
+                opacity="0.65"
               />
             )}
-            <path d={geo.actualPath} fill="none" stroke={SERIES} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
+            <path d={geo.actualPath} fill="none" stroke={SERIES} strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" />
 
-            {/* Libellé de fin de projection (seule valeur affichée en direct) */}
             {geo.projPath && (
               <text
                 x={geo.x(projEnd.date) - 4}
                 y={geo.y(projEnd.balance) - 9}
                 textAnchor="end"
-                className="fill-slate-300 text-[10px] font-semibold tabular-nums"
+                className="fill-[#146C43] text-[10px] font-bold tabular-nums"
               >
-                ≈ {fmtEur(projEnd.balance)}
+                ≈ {maskEur(projEnd.balance)}
               </text>
             )}
 
-            {/* Point « aujourd'hui » avec anneau de surface */}
-            <circle cx={geo.x(geo.last.date)} cy={geo.y(geo.last.balance)} r="4" fill={SERIES} stroke={SURFACE} strokeWidth="2" />
+            <circle cx={geo.x(geo.last.date)} cy={geo.y(geo.last.balance)} r="4.5" fill={SERIES} stroke={SURFACE} strokeWidth="2.5" />
 
-            {/* Survol : ligne verticale + point */}
             {hover && (
               <g pointerEvents="none">
-                <line
-                  x1={geo.x(hover.date)}
-                  x2={geo.x(hover.date)}
-                  y1={M.top}
-                  y2={HEIGHT - M.bottom}
-                  stroke="#5A667D"
-                  strokeWidth="1"
-                />
-                <circle cx={geo.x(hover.date)} cy={geo.y(hover.balance)} r="4.5" fill={SERIES} stroke={SURFACE} strokeWidth="2" />
+                <line x1={geo.x(hover.date)} x2={geo.x(hover.date)} y1={M.top} y2={HEIGHT - M.bottom} stroke="#94A3B8" strokeWidth="1" />
+                <circle cx={geo.x(hover.date)} cy={geo.y(hover.balance)} r="5" fill={SERIES} stroke={SURFACE} strokeWidth="2.5" />
               </g>
             )}
             <rect
@@ -275,20 +269,20 @@ export const BalanceChart: React.FC = () => {
 
         {hover && !showTable && (
           <div
-            className="absolute pointer-events-none bg-obsidian-850 border border-obsidian-700 rounded-lg px-2.5 py-1.5 shadow-xl text-[11px] whitespace-nowrap"
+            className="absolute pointer-events-none bg-white border border-obsidian-750 rounded-xl px-3 py-2 shadow-lg text-[11px] whitespace-nowrap"
             style={{
-              left: Math.min(Math.max(geo.x(hover.date) - 70, 0), width - 150),
-              top: Math.max(0, geo.y(hover.balance) - 58),
+              left: Math.min(Math.max(geo.x(hover.date) - 70, 0), width - 160),
+              top: Math.max(0, geo.y(hover.balance) - 62),
             }}
           >
-            <div className="text-slate-400 capitalize">{fmtLongDay(hover.date)}</div>
-            <div className="font-mono font-bold text-white tabular-nums">{fmtEur(hover.balance)}</div>
-            <div className="text-[10px] text-slate-500">
+            <div className="text-slate-500 capitalize">{fmtLongDay(hover.date)}</div>
+            <div className="font-mono font-bold text-[#14181F] tabular-nums">{maskEur(hover.balance)}</div>
+            <div className="text-[10px] text-slate-400">
               {hover.kind === 'projection'
-                ? 'Projection à ton rythme actuel'
+                ? 'Projection au rythme actuel'
                 : hover.kind === 'recorded'
                   ? 'Solde relevé'
-                  : 'Reconstitué à partir des opérations'}
+                  : 'Reconstitué'}
             </div>
           </div>
         )}

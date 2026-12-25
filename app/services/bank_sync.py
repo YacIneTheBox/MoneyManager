@@ -31,6 +31,23 @@ class BankProviderError(RuntimeError):
     """Erreur affichable à l'utilisateur (configuration, consentement expiré, refus de la banque)."""
 
 
+def _extract_error_detail(resp: httpx.Response) -> str:
+    """Extrait un détail d'erreur lisible depuis la réponse Enable Banking sans fuite de secret."""
+    try:
+        body = resp.json()
+        if isinstance(body, dict):
+            err = body.get("error")
+            nested = err.get("message") if isinstance(err, dict) else err
+            detail = body.get("message") or body.get("detail") or body.get("error_description") or nested or ""
+            return str(detail).strip()[:220]
+    except Exception:
+        pass
+    text = (resp.text or "").strip()
+    if text and "<html" not in text.lower():
+        return text[:180]
+    return ""
+
+
 class EnableBankingClient:
     def __init__(self, app_id: str, private_key_pem: str, base_url: str = ENABLE_BANKING_API, timeout: float = 30.0):
         if not app_id or not private_key_pem:
@@ -56,26 +73,28 @@ class EnableBankingClient:
         headers = {"Authorization": f"Bearer {self._token()}"}
         async with httpx.AsyncClient(timeout=self.timeout) as client:
             resp = await client.request(method, f"{self.base_url}{path}", headers=headers, **kwargs)
+        detail = _extract_error_detail(resp) if resp.status_code >= 400 else ""
+        suffix = f" ({detail})" if detail else ""
         if resp.status_code in (401, 403):
             raise BankProviderError(
                 "Accès refusé par Enable Banking : vérifiez l'identifiant d'application, la clé privée "
-                "ou renouvelez le consentement bancaire."
+                f"ou renouvelez le consentement bancaire{suffix}."
             )
         if resp.status_code == 404:
-            raise BankProviderError("Ressource bancaire introuvable (session expirée ou compte retiré).")
+            raise BankProviderError(f"Ressource bancaire introuvable (session expirée ou compte retiré){suffix}.")
         if resp.status_code == 429:
-            raise BankProviderError("Limite de requêtes de la banque atteinte (DSP2 : 4 accès/jour). Réessayez plus tard.")
+            raise BankProviderError(
+                f"Limite de requêtes de la banque atteinte (DSP2 : 4 accès/jour). Réessayez plus tard{suffix}."
+            )
         if resp.status_code >= 400:
-            detail = ""
-            try:
-                body = resp.json()
-                detail = body.get("message") or body.get("detail") or body.get("error") or ""
-            except Exception:
-                pass
-            raise BankProviderError(f"Erreur Enable Banking {resp.status_code} {detail}".strip())
+            raise BankProviderError(f"Erreur Enable Banking {resp.status_code}{suffix}".strip())
         if not resp.content:
             return {}
         return resp.json()
+
+    async def test_connection(self, country: str = "FR") -> Dict[str, Any]:
+        institutions = await self.list_institutions(country)
+        return {"ok": True, "institutions_count": len(institutions)}
 
     async def list_institutions(self, country: str) -> List[Dict[str, Any]]:
         data = await self._request("GET", "/aspsps", params={"country": country.upper(), "psu_type": "personal"})
@@ -162,14 +181,17 @@ def _parse_date(value: Any) -> Optional[date]:
         return None
 
 
-def normalize_transaction(tx: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def normalize_transaction(tx: Dict[str, Any], include_pending: bool = False) -> Optional[Dict[str, Any]]:
     """
     Convertit une transaction Enable Banking en élément interne.
-    Retourne None pour les opérations en attente ou sans montant exploitable.
+    Retourne None pour les opérations en attente (sauf include_pending=True) ou sans montant exploitable.
     amount > 0 = dépense (débit), amount < 0 = entrée d'argent (crédit).
     """
-    if (tx.get("status") or "BOOK") != "BOOK":
+    status = str(tx.get("status") or "BOOK").upper()
+    allowed_statuses = ("BOOK", "PDNG") if include_pending else ("BOOK",)
+    if status not in allowed_statuses:
         return None  # en attente : elle reviendra comptabilisée avec un identifiant stable
+    is_pending = status == "PDNG"
     raw_amount = _to_float((tx.get("transaction_amount") or {}).get("amount"))
     if raw_amount is None or raw_amount == 0:
         return None
@@ -190,13 +212,19 @@ def normalize_transaction(tx: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     if not external_id:
         fingerprint = f"{tx_date.isoformat()}|{raw_amount}|{raw_text}"
         external_id = "h:" + hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()[:32]
+    else:
+        external_id = str(external_id)
+
+    if is_pending and not external_id.startswith("pdng:"):
+        external_id = f"pdng:{external_id}"
 
     return {
-        "external_id": str(external_id),
+        "external_id": external_id,
         "date": tx_date,
         "amount": round(amount, 2),
         "raw_text": raw_text[:300],
         "counterparty": counterparty.strip(),
+        "is_pending": is_pending,
     }
 
 

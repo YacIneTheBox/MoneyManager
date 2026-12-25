@@ -14,9 +14,23 @@ export const effectiveBudgetDate = (tx: Transaction): string => tx.budget_date ?
 export const countsInBudgetOn = (tx: Transaction, isoDate: string): boolean =>
   !tx.exclude_from_budget && effectiveBudgetDate(tx) === isoDate;
 
+/** L'opération apparaît-elle et compte-t-elle dans le cycle donné ? Les opérations « Hors budget » sont toujours exclues. */
+export const isCountedInCycle = (tx: Transaction, cycleStart?: string, cycleEnd?: string): boolean => {
+  if (tx.exclude_from_budget) return false;
+  if (cycleStart && cycleEnd) {
+    const eff = effectiveBudgetDate(tx);
+    return eff >= cycleStart && eff <= cycleEnd;
+  }
+  return true;
+};
+
 export const BUDGET_SCOPE_OPTIONS: { mode: BudgetScopeMode; label: string; hint: string }[] = [
   { mode: 'normal', label: 'Compter normalement', hint: 'Dans le cycle de sa date' },
-  { mode: 'excluded', label: 'Hors budget', hint: 'Gardée dans l’historique et le solde, comptée dans aucun cycle' },
+  {
+    mode: 'excluded',
+    label: 'Hors budget',
+    hint: 'Sortie du cycle et du bilan du mois (déduite uniquement du solde total du compte)',
+  },
   { mode: 'previous_cycle', label: 'Compter dans le cycle précédent', hint: 'Ex. achat fait le 1er pour le mois d’avant' },
   { mode: 'next_cycle', label: 'Compter dans le cycle suivant', hint: 'Ex. dépense anticipée du mois prochain' },
 ];

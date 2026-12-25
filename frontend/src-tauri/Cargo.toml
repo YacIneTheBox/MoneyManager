@@ -1,6 +1,6 @@
 [package]
 name = "aura-money-desktop"
-version = "0.7.0"
+version = "1.2.0"
 description = "Aura Money — Application Bureau Native (Tauri v2 + FastAPI Sidecar)"
 authors = ["Aura Money Team"]
 edition = "2021"

@@ -1,18 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Loader2, Plus, Send, X } from 'lucide-react';
+import { Loader2, Send, X } from 'lucide-react';
 import { useBudget } from '../../context/BudgetContext';
 import { OPEN_QUICK_ADD_EVENT } from './quickAdd';
 
-const EXAMPLES = ['Boulangerie 4,20', 'Carrefour 35 € hier', 'Resto 25 € 28/10'];
+const EXAMPLES = ['Boulangerie 4,20', 'Supérette 35 € #courses', '+25 € remboursement'];
 
 /**
- * Saisie rapide d'une dépense depuis n'importe quel onglet :
- * bouton flottant « + » ou raccourci Ctrl+N (⌘N sur macOS).
+ * Saisie rapide d'une opération depuis n'importe quel écran :
+ * accessible via les boutons « Ajouter » / « Nouvelle opération » ou Ctrl+N (⌘N sur macOS).
  */
 export const QuickAddDialog: React.FC = () => {
   const { addQuickExpense, accounts, importAccountId } = useBudget();
   const [open, setOpen] = useState(false);
+  const [openedByKeyboard, setOpenedByKeyboard] = useState(false);
   const [text, setText] = useState('');
+  const [isRefund, setIsRefund] = useState(false);
   const [accountId, setAccountId] = useState<number | null>(importAccountId);
   const [submitting, setSubmitting] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -23,13 +25,16 @@ export const QuickAddDialog: React.FC = () => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'n') {
         e.preventDefault();
+        setOpenedByKeyboard(true);
         setOpen(true);
       } else if (e.key === 'Escape') {
         setOpen(false);
       }
     };
-    // Permet aux autres écrans (états vides, tableau de bord) d'ouvrir la saisie rapide
-    const onOpenRequest = () => setOpen(true);
+    const onOpenRequest = () => {
+      setOpenedByKeyboard(false);
+      setOpen(true);
+    };
     window.addEventListener('keydown', onKey);
     window.addEventListener(OPEN_QUICK_ADD_EVENT, onOpenRequest);
     return () => {
@@ -39,116 +44,139 @@ export const QuickAddDialog: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    // Le curseur est placé par autoFocus dès le montage du champ (aucune frappe perdue)
     if (open) setAccountId(importAccountId);
   }, [open, importAccountId]);
+
+  if (!open) return null;
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!text.trim() || submitting) return;
     setSubmitting(true);
-    const ok = await addQuickExpense(text, accountId);
+    const ok = await addQuickExpense(text, accountId, isRefund);
     setSubmitting(false);
     if (ok) {
       setText('');
+      setIsRefund(false);
       setOpen(false);
     }
   };
 
   return (
-    <>
-      <button
-        onClick={() => setOpen(true)}
-        title="Nouvelle dépense (Ctrl+N)"
-        aria-label="Nouvelle dépense"
-        className="fixed bottom-6 right-6 z-40 w-14 h-14 rounded-2xl bg-gradient-to-tr from-gold-600 via-gold-400 to-amber-200 text-obsidian-950 shadow-lg shadow-gold-500/30 flex items-center justify-center hover:scale-105 active:scale-95 transition"
+    <div
+      className={`fixed inset-0 z-[65] flex items-start justify-center pt-[16vh] bg-obsidian-950/70 backdrop-blur-sm p-4 ${
+        openedByKeyboard ? '' : 'animate-fade-in'
+      }`}
+      onMouseDown={(e) => e.target === e.currentTarget && setOpen(false)}
+    >
+      <form
+        onSubmit={submit}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="quick-add-title"
+        className={`w-full max-w-lg bg-obsidian-900 border border-obsidian-800 rounded-xl p-5 shadow-2xl space-y-3.5 ${
+          openedByKeyboard ? '' : 'animate-toast-in'
+        }`}
       >
-        <Plus className="w-6 h-6 stroke-[2.75]" />
-      </button>
-
-      {open && (
-        <div
-          className="fixed inset-0 z-[65] flex items-start justify-center pt-[18vh] bg-obsidian-950/70 backdrop-blur-sm p-4 animate-fade-in"
-          onMouseDown={(e) => e.target === e.currentTarget && setOpen(false)}
-        >
-          <form
-            onSubmit={submit}
-            role="dialog"
-            aria-modal="true"
-            aria-label="Nouvelle dépense"
-            className="w-full max-w-lg bg-obsidian-900 border border-gold-400/25 rounded-2xl p-4 shadow-2xl animate-toast-in"
-          >
-            <div className="flex items-center justify-between mb-3">
-              <span className="text-xs font-bold uppercase tracking-wider text-gold-400 font-mono">Nouvelle dépense</span>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <h2 id="quick-add-title" className="text-sm font-bold text-white">
+              {isRefund ? 'Nouveau remboursement' : 'Nouvelle dépense'}
+            </h2>
+            <div className="inline-flex rounded-xl bg-obsidian-850 border border-obsidian-800 p-0.5 text-xs">
               <button
                 type="button"
-                onClick={() => setOpen(false)}
-                className="p-1 rounded-lg text-slate-500 hover:text-white hover:bg-obsidian-800"
-                aria-label="Fermer"
+                onClick={() => setIsRefund(false)}
+                className={`px-2.5 py-1 rounded-lg font-semibold ${
+                  !isRefund ? 'btn-ink bg-emerald-500 text-white' : 'text-slate-400 hover:text-white'
+                }`}
               >
-                <X className="w-4 h-4" />
+                Dépense
               </button>
-            </div>
-
-            <div className="flex gap-2">
-              <input
-                ref={inputRef}
-                autoFocus
-                value={text}
-                onChange={(e) => setText(e.target.value)}
-                placeholder="Ex : Boulangerie 4,20"
-                disabled={submitting}
-                className="flex-1 bg-obsidian-950 border border-obsidian-750 focus:border-gold-400 focus:ring-1 focus:ring-gold-400 text-sm text-slate-100 rounded-xl px-4 py-3 placeholder:text-slate-500 outline-none transition"
-              />
               <button
-                type="submit"
-                disabled={submitting || !text.trim()}
-                className="px-4 rounded-xl bg-gold-500 hover:bg-gold-400 text-obsidian-950 font-bold text-xs flex items-center gap-2 transition disabled:opacity-50"
+                type="button"
+                onClick={() => setIsRefund(true)}
+                className={`px-2.5 py-1 rounded-lg font-semibold ${
+                  isRefund ? 'btn-ink bg-emerald-500 text-white' : 'text-slate-400 hover:text-white'
+                }`}
               >
-                {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-                <span className="hidden sm:inline">{submitting ? 'Classement…' : 'Enregistrer'}</span>
+                Remboursement
               </button>
             </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 mt-3">
-              <div className="flex flex-wrap gap-1.5">
-                {EXAMPLES.map((ex) => (
-                  <button
-                    key={ex}
-                    type="button"
-                    onClick={() => {
-                      setText(ex);
-                      inputRef.current?.focus();
-                    }}
-                    className="text-[11px] px-2 py-1 rounded-lg bg-obsidian-850 text-slate-400 hover:text-gold-300 border border-obsidian-750"
-                  >
-                    {ex}
-                  </button>
-                ))}
-              </div>
-              {budgetAccounts.length > 1 && (
-                <select
-                  value={accountId ?? ''}
-                  onChange={(e) => setAccountId(e.target.value ? Number(e.target.value) : null)}
-                  className="text-[11px] bg-obsidian-950 border border-obsidian-750 rounded-lg px-2 py-1 text-slate-300"
-                  aria-label="Compte débité"
-                >
-                  <option value="">Compte principal</option>
-                  {budgetAccounts.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name}
-                    </option>
-                  ))}
-                </select>
-              )}
-            </div>
-            <p className="text-[10px] text-slate-500 mt-3">
-              L'IA reconnaît le commerçant, le montant, la date et la catégorie. <kbd className="font-mono">Entrée</kbd> pour
-              valider, <kbd className="font-mono">Échap</kbd> pour fermer.
-            </p>
-          </form>
+          </div>
+          <button
+            type="button"
+            onClick={() => setOpen(false)}
+            className="min-h-[36px] min-w-[36px] rounded-xl text-slate-400 hover:text-white hover:bg-obsidian-850 flex items-center justify-center"
+            aria-label="Fermer la fenêtre"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
-      )}
-    </>
+
+        <div className="space-y-1.5">
+          <label htmlFor="quick-add-input" className="block text-xs font-semibold text-slate-300">
+            Libellé et montant
+          </label>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              id="quick-add-input"
+              ref={inputRef}
+              autoFocus
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              placeholder="Ex : Boulangerie 4,20"
+              disabled={submitting}
+              className="flex-1 min-h-[44px] bg-obsidian-950 border border-obsidian-800 focus:border-emerald-500 text-sm text-white rounded-xl px-3.5 outline-none"
+            />
+            <button
+              type="submit"
+              disabled={submitting || !text.trim()}
+              className="btn-ink min-h-[44px] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-semibold text-xs flex items-center justify-center gap-2 disabled:opacity-45 shrink-0"
+            >
+              {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+              <span>{isRefund ? 'Enregistrer le crédit' : 'Enregistrer la dépense'}</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <div className="flex flex-wrap gap-1.5">
+            {EXAMPLES.map((ex) => (
+              <button
+                key={ex}
+                type="button"
+                onClick={() => {
+                  setText(ex);
+                  inputRef.current?.focus();
+                }}
+                className="text-xs px-2.5 py-1 rounded-lg bg-obsidian-850 text-slate-300 hover:text-white border border-obsidian-800"
+              >
+                {ex}
+              </button>
+            ))}
+          </div>
+          {budgetAccounts.length > 1 && (
+            <select
+              value={accountId ?? ''}
+              onChange={(e) => setAccountId(e.target.value ? Number(e.target.value) : null)}
+              className="min-h-[36px] text-xs bg-obsidian-950 border border-obsidian-800 rounded-xl px-2.5 text-slate-300"
+              aria-label="Compte concerné"
+            >
+              <option value="">Compte principal</option>
+              {budgetAccounts.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+
+        <p className="text-xs text-slate-400">
+          Entrée pour valider · Échap pour fermer · Ctrl+N pour ouvrir instantanément.
+        </p>
+      </form>
+    </div>
   );
 };

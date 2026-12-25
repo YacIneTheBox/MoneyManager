@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
 import { Lock, ShieldCheck, KeyRound, AlertCircle } from 'lucide-react';
 import { useBudget } from '../../context/BudgetContext';
+import { ProfileSwitcher } from '../layout/ProfileSwitcher';
 
 export const VaultLockModal: React.FC = () => {
-  const { vaultLocked, unlockVault } = useBudget();
+  const { vaultLocked, unlockVault, activeProfile } = useBudget();
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -27,8 +28,14 @@ export const VaultLockModal: React.FC = () => {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-obsidian-950/95 backdrop-blur-xl p-4">
-      <div className="w-full max-w-md bg-obsidian-900 border border-obsidian-750 rounded-2xl p-6 sm:p-8 shadow-2xl">
-        <div className="flex flex-col items-center text-center mb-6">
+      <div className="w-full max-w-md bg-obsidian-900 border border-obsidian-750 rounded-2xl p-6 sm:p-8 shadow-2xl space-y-5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-semibold text-slate-400">
+            Profil : <strong className="text-white">{activeProfile?.name ?? 'Profil 1'}</strong>
+          </span>
+          <ProfileSwitcher compact />
+        </div>
+        <div className="flex flex-col items-center text-center mb-2">
           <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-gold-600 via-gold-400 to-amber-200 flex items-center justify-center shadow-lg shadow-gold-500/20 text-obsidian-950 mb-4">
             <Lock className="w-8 h-8 stroke-[2.5]" />
           </div>

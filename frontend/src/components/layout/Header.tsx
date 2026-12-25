@@ -1,79 +1,223 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Eye,
+  EyeOff,
+  Lock,
+  Monitor,
+  Moon,
+  Plus,
+  RefreshCw,
+  SlidersHorizontal,
+  Sparkles,
+  Sun,
+} from 'lucide-react';
 import { useBudget } from '../../context/BudgetContext';
-import { Lock, RefreshCw, ShieldCheck, Sparkles, Zap } from 'lucide-react';
 import { openAssistant } from '../assistant/assistantEvents';
+import { openQuickAdd } from '../common/quickAdd';
+import { getStoredTheme, setStoredTheme, ThemeMode } from '../../utils/theme';
+import { SECONDARY_TABS, TAB_TITLES, TabId } from './NavigationTabs';
+import { ProfileSwitcher } from './ProfileSwitcher';
 
-export const Header: React.FC = () => {
-  const { budget, syncing, syncBudget, vaultHasPassword, lockVault } = useBudget();
+interface HeaderProps {
+  activeTab: TabId;
+  onTabChange: (tab: TabId) => void;
+}
 
-  const cycleText = budget?.cycle_start && budget?.cycle_end
-    ? `${budget.cycle_start} → ${budget.cycle_end}`
-    : 'Cycle en cours';
+export const Header: React.FC<HeaderProps> = ({ activeTab, onTabChange }) => {
+  const {
+    budget,
+    activeProfile,
+    syncing,
+    syncBudget,
+    vaultHasPassword,
+    lockVault,
+    privacyMode,
+    togglePrivacyMode,
+  } = useBudget();
+  const [themeMode, setThemeMode] = useState<ThemeMode>(() => getStoredTheme());
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!toolsOpen) return;
+    const onOutside = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setToolsOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setToolsOpen(false);
+    document.addEventListener('mousedown', onOutside);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onOutside);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [toolsOpen]);
+
+  const cycleTheme = () => {
+    const order: ThemeMode[] = ['light', 'dark', 'system'];
+    const next = order[(order.indexOf(themeMode) + 1) % order.length];
+    setThemeMode(next);
+    setStoredTheme(next);
+  };
+
+  const themeLabel =
+    themeMode === 'light'
+      ? 'Thème Clair (passer en Sombre)'
+      : themeMode === 'dark'
+        ? 'Thème Sombre (passer en Auto OS)'
+        : 'Thème Auto OS (passer en Clair)';
+
+  const remainingDays = budget?.remaining_days_in_cycle;
+  const btnClass =
+    'min-h-[40px] min-w-[40px] px-2.5 rounded-xl bg-obsidian-850 hover:bg-obsidian-800 border border-obsidian-800 text-slate-300 hover:text-white flex items-center justify-center';
 
   return (
-    <header className="sticky top-0 z-40 bg-obsidian-900/90 backdrop-blur-md border-b border-obsidian-800">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
-        {/* Brand */}
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-gold-600 via-gold-400 to-amber-200 flex items-center justify-center shadow-lg shadow-gold-500/20 text-obsidian-950 font-black">
-            <Zap className="w-5 h-5 fill-obsidian-950 stroke-obsidian-950" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="font-extrabold text-lg tracking-tight text-white">
-                Aura<span className="text-gold-400">Money</span>
+    <header className="sticky top-0 z-30 h-14 bg-obsidian-900/95 backdrop-blur-md border-b border-obsidian-800">
+      <div className="max-w-6xl mx-auto h-full px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <button
+            type="button"
+            onClick={() => onTabChange('dashboard')}
+            className="lg:hidden w-8 h-8 rounded-xl bg-emerald-500 text-white flex items-center justify-center font-extrabold text-xs shrink-0"
+            aria-label="Accueil Aura Money"
+          >
+            A
+          </button>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <h1 className="text-sm sm:text-base font-extrabold tracking-tight text-white truncate">
+              {TAB_TITLES[activeTab]}
+            </h1>
+            {remainingDays !== undefined && (
+              <span className="hidden sm:inline-flex items-center px-2.5 py-0.5 rounded-lg text-xs font-semibold bg-emerald-500/15 text-emerald-400 tabular-nums shrink-0">
+                {remainingDays} j avant paie
               </span>
-              <span
-                className="hidden sm:inline-block text-[11px] font-mono px-2 py-0.5 rounded-full bg-gold-400/10 text-gold-300 border border-gold-400/20"
-              >
-                {cycleText}
+            )}
+            {activeProfile && (
+              <span className="hidden lg:inline-flex items-center px-2 py-0.5 rounded-lg text-[11px] font-semibold bg-obsidian-850 border border-obsidian-800 text-slate-300 shrink-0">
+                {activeProfile.name}
               </span>
-            </div>
-            <p className="text-[11px] text-slate-400 hidden sm:block">
-              Budget dynamique, Smart Rollover &amp; Prédictions
-            </p>
+            )}
           </div>
         </div>
 
-        {/* Sync & Vault Controls */}
-        <div className="flex items-center gap-2 sm:gap-3">
+        <div className="flex items-center gap-1.5 shrink-0">
+          <div className="lg:hidden">
+            <ProfileSwitcher compact />
+          </div>
           <button
-            onClick={openAssistant}
-            title="Poser une question sur ton budget (Ctrl+K)"
-            className="text-[11px] px-2.5 py-1.5 rounded-lg bg-gold-400/10 hover:bg-gold-400/20 text-gold-300 border border-gold-400/30 flex items-center gap-1.5 transition"
+            type="button"
+            onClick={openQuickAdd}
+            title="Nouvelle opération (Ctrl+N)"
+            className="lg:hidden btn-ink min-h-[40px] px-3 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white flex items-center gap-1 text-xs font-bold"
           >
-            <Sparkles className="w-3.5 h-3.5 text-gold-400" />
-            <span className="font-semibold">Demander à Aura</span>
-            <kbd className="hidden md:inline font-mono text-[10px] text-gold-400/70 ml-0.5">Ctrl K</kbd>
+            <Plus className="w-4 h-4" />
+            <span>Ajouter</span>
           </button>
+
+          <button
+            type="button"
+            onClick={openAssistant}
+            title="Demander à Aura (Ctrl+K)"
+            className="min-h-[40px] px-3 rounded-xl bg-obsidian-850 hover:bg-obsidian-800 text-slate-200 border border-obsidian-800 flex items-center gap-1.5 text-xs font-semibold"
+          >
+            <Sparkles className="w-4 h-4 text-emerald-400" />
+            <span className="hidden sm:inline">Aura IA</span>
+            <kbd className="hidden xl:inline font-mono text-[11px] text-slate-400 ml-0.5">⌘K</kbd>
+          </button>
+
+          <button
+            type="button"
+            onClick={togglePrivacyMode}
+            title={privacyMode ? 'Afficher les montants' : 'Masquer les montants'}
+            aria-label={privacyMode ? 'Afficher les montants' : 'Masquer les montants'}
+            aria-pressed={privacyMode}
+            className={btnClass}
+          >
+            {privacyMode ? <EyeOff className="w-4 h-4 text-emerald-400" /> : <Eye className="w-4 h-4" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={cycleTheme}
+            title={themeLabel}
+            aria-label={themeLabel}
+            className={btnClass}
+          >
+            {themeMode === 'light' ? (
+              <Sun className="w-4 h-4" />
+            ) : themeMode === 'dark' ? (
+              <Moon className="w-4 h-4" />
+            ) : (
+              <Monitor className="w-4 h-4" />
+            )}
+          </button>
+
           {vaultHasPassword && (
             <button
-              onClick={() => lockVault()}
-              title="Verrouiller immédiatement la session et masquer vos finances"
-              className="text-[11px] px-2.5 py-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 flex items-center gap-1.5 transition cursor-pointer"
+              type="button"
+              onClick={() => void lockVault()}
+              title="Verrouiller Aura Vault"
+              aria-label="Verrouiller Aura Vault"
+              className="min-h-[40px] min-w-[40px] rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-400 border border-amber-500/30 flex items-center justify-center"
             >
-              <Lock className="w-3.5 h-3.5 text-amber-400" />
-              <span className="font-semibold">Verrouiller l'écran</span>
+              <Lock className="w-4 h-4" />
             </button>
           )}
 
-          <div className="text-[11px] px-2.5 py-1 rounded-full bg-obsidian-850 text-slate-400 border border-obsidian-750 flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => void syncBudget()}
+            disabled={syncing}
+            title={syncing ? 'Actualisation…' : 'Actualiser les comptes'}
+            aria-label="Actualiser les comptes"
+            className={`${btnClass} disabled:opacity-50 relative`}
+          >
+            <RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin text-emerald-400' : ''}`} />
             <span
-              className={`w-1.5 h-1.5 rounded-full ${
-                syncing ? 'bg-amber-400 animate-spin' : 'bg-emerald-400 animate-pulse'
+              className={`absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full ${
+                syncing ? 'bg-amber-500' : 'bg-emerald-500'
               }`}
             />
-            <span>{syncing ? 'Synchronisation...' : 'Synchronisé'}</span>
-          </div>
-
-          <button
-            onClick={() => syncBudget()}
-            disabled={syncing}
-            title="Actualiser le budget"
-            className="p-2 rounded-lg bg-obsidian-850 hover:bg-obsidian-800 text-slate-300 hover:text-gold-400 border border-obsidian-750 transition disabled:opacity-50"
-          >
-            <RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin text-gold-400' : ''}`} />
           </button>
+
+          <div ref={menuRef} className="relative lg:hidden">
+            <button
+              type="button"
+              onClick={() => setToolsOpen((v) => !v)}
+              aria-expanded={toolsOpen}
+              aria-label="Plus d'écrans"
+              className={btnClass}
+            >
+              <SlidersHorizontal className="w-4 h-4" />
+            </button>
+            {toolsOpen && (
+              <div className="origin-top-right absolute right-0 mt-2 w-56 rounded-xl bg-obsidian-900 border border-obsidian-800 shadow-2xl p-1.5 space-y-1 z-50 animate-toast-in">
+                {SECONDARY_TABS.map((item) => {
+                  const Icon = item.icon;
+                  const active = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setToolsOpen(false);
+                        onTabChange(item.id);
+                      }}
+                      className={`w-full min-h-[42px] px-3 rounded-xl flex items-center gap-2.5 text-xs font-semibold ${
+                        active
+                          ? 'bg-emerald-500/15 text-emerald-400'
+                          : 'text-slate-300 hover:bg-obsidian-850 hover:text-white'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </header>

@@ -1,12 +1,32 @@
 import {
+  BankCallbackCompleteResponse,
   BankConfig,
+  BankConfigTestResponse,
   BankConnection,
   BankInstitution,
+  IngestionSourceType,
+  AdvanceSettleResponse,
   AssistantAnswer,
+  AssistantConversationContext,
+  BackupRestoreResponse,
   BalanceHistory,
   BankSyncProgress,
+  BudgetInsightsResponse,
   BudgetScopeMode,
   BankSyncResult,
+  CategoryBudget,
+  CategoryType,
+  CycleRecapResponse,
+  DemoSeedResponse,
+  EncryptedBackupBundle,
+  EncryptionKeyInfo,
+  OnboardingCompletePayload,
+  OnboardingStatus,
+  Profile,
+  ProfilesListResponse,
+  TransactionBulkActionRequest,
+  TransactionBulkActionResponse,
+  TransactionSplitResponse,
   Account,
   AccountCreate,
   AccountTransfer,
@@ -33,35 +53,84 @@ import {
   TransactionClassifiedResponse,
   VaultStatusResponse,
   VaultUnlockResponse,
+  MealOriginType,
+  MealPlanEntry,
+  MealSlotType,
+  WeeklyBudget,
+  WeeklyBudgetScope,
+  WeeklyOverviewResponse,
+  WeeklyShoppingCheckoutResponse,
+  WeeklyShoppingItem,
 } from '../types';
 
 const VAULT_TOKEN_KEY = 'aura_vault_token';
+const ACTIVE_PROFILE_KEY = 'aura_active_profile_id';
 
-function resolveApiBase(): string {
-  if (typeof window === 'undefined') return '';
-  const { protocol, hostname } = window.location;
+declare global {
+  interface Window {
+    __AURA_API_PORT__?: number;
+  }
+}
+
+export function resolveApiBase(loc?: { protocol: string; hostname: string }, injectedPort?: number): string {
+  const locationObj = loc ?? (typeof window !== 'undefined' ? window.location : undefined);
+  if (!locationObj) return '';
+  const { protocol, hostname } = locationObj;
   if (protocol === 'tauri:' || hostname === 'tauri.localhost') {
-    return 'http://127.0.0.1:8000';
+    const port = injectedPort ?? (typeof window !== 'undefined' ? window.__AURA_API_PORT__ : undefined) ?? 8000;
+    return `http://127.0.0.1:${port}`;
   }
   return '';
 }
 
-const API_BASE = resolveApiBase();
+function getApiBase(): string {
+  return resolveApiBase();
+}
 
-export function getVaultToken(): string | null {
+export function getActiveProfileId(): string | null {
   try {
-    return sessionStorage.getItem(VAULT_TOKEN_KEY);
+    return localStorage.getItem(ACTIVE_PROFILE_KEY);
   } catch {
     return null;
   }
 }
 
-export function setVaultToken(token: string | null): void {
+export function setActiveProfileId(profileId: string | null): void {
   try {
-    if (token) {
-      sessionStorage.setItem(VAULT_TOKEN_KEY, token);
+    if (profileId) {
+      localStorage.setItem(ACTIVE_PROFILE_KEY, profileId);
     } else {
-      sessionStorage.removeItem(VAULT_TOKEN_KEY);
+      localStorage.removeItem(ACTIVE_PROFILE_KEY);
+    }
+  } catch {
+    // Ignore storage error
+  }
+}
+
+function vaultTokenStorageKey(profileId?: string | null): string {
+  const pid = profileId ?? getActiveProfileId() ?? 'default';
+  return `${VAULT_TOKEN_KEY}_${pid}`;
+}
+
+export function getVaultToken(profileId?: string | null): string | null {
+  try {
+    const pid = profileId ?? getActiveProfileId() ?? 'default';
+    return sessionStorage.getItem(vaultTokenStorageKey(pid)) ?? (pid === 'default' ? sessionStorage.getItem(VAULT_TOKEN_KEY) : null);
+  } catch {
+    return null;
+  }
+}
+
+export function setVaultToken(token: string | null, profileId?: string | null): void {
+  try {
+    const pid = profileId ?? getActiveProfileId() ?? 'default';
+    const key = vaultTokenStorageKey(pid);
+    if (token) {
+      sessionStorage.setItem(key, token);
+      if (pid === 'default') sessionStorage.setItem(VAULT_TOKEN_KEY, token);
+    } else {
+      sessionStorage.removeItem(key);
+      if (pid === 'default') sessionStorage.removeItem(VAULT_TOKEN_KEY);
     }
   } catch {
     // Ignore storage error
@@ -77,13 +146,17 @@ const SLOW_PATHS = ['/transactions/ingest', '/transactions/classify', '/budget/s
 
 async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers || {});
-  const token = getVaultToken();
+  const activeProfileId = getActiveProfileId();
+  if (activeProfileId && !headers.has('X-Profile-Id')) {
+    headers.set('X-Profile-Id', activeProfileId);
+  }
+  const token = getVaultToken(activeProfileId);
   if (token && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${token}`);
   }
   const timeoutMs = SLOW_PATHS.some((p) => path.startsWith(p)) ? SLOW_TIMEOUT_MS : DEFAULT_TIMEOUT_MS;
   try {
-    return await fetch(`${API_BASE}${path}`, {
+    return await fetch(`${getApiBase()}${path}`, {
       ...init,
       headers,
       signal: init.signal ?? AbortSignal.timeout(timeoutMs),
@@ -108,7 +181,7 @@ export async function waitForEngine(maxWaitMs = 45_000): Promise<boolean> {
   const deadline = Date.now() + maxWaitMs;
   while (Date.now() < deadline) {
     try {
-      const res = await fetch(`${API_BASE}/health`, { signal: AbortSignal.timeout(2_000) });
+      const res = await fetch(`${getApiBase()}/health`, { signal: AbortSignal.timeout(2_000) });
       if (res.ok) return true;
     } catch {
       // moteur pas encore démarré
@@ -145,6 +218,44 @@ async function handleResponse<T>(res: Response, skipLockRedirect = false): Promi
 }
 
 export const api = {
+  // Profils totalement isolés (1 base SQLCipher par profil)
+  async getProfiles(): Promise<ProfilesListResponse> {
+    const res = await apiFetch('/profiles');
+    return handleResponse<ProfilesListResponse>(res, true);
+  },
+
+  async createProfile(name: string, activate = true): Promise<ProfilesListResponse> {
+    const res = await apiFetch('/profiles', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, activate }),
+    });
+    return handleResponse<ProfilesListResponse>(res);
+  },
+
+  async renameProfile(profileId: string, name: string): Promise<Profile> {
+    const res = await apiFetch(`/profiles/${encodeURIComponent(profileId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    });
+    return handleResponse<Profile>(res);
+  },
+
+  async activateProfile(profileId: string): Promise<ProfilesListResponse> {
+    const res = await apiFetch(`/profiles/${encodeURIComponent(profileId)}/activate`, {
+      method: 'POST',
+    });
+    return handleResponse<ProfilesListResponse>(res, true);
+  },
+
+  async deleteProfile(profileId: string): Promise<{ deleted_id: string; active_profile_id: string }> {
+    const res = await apiFetch(`/profiles/${encodeURIComponent(profileId)}`, {
+      method: 'DELETE',
+    });
+    return handleResponse<{ deleted_id: string; active_profile_id: string }>(res);
+  },
+
   // Authentification & Coffre-fort Aura Vault
   async getVaultStatus(): Promise<VaultStatusResponse> {
     const res = await apiFetch('/auth/status');
@@ -238,12 +349,18 @@ export const api = {
   async classifyTransaction(
     raw_text: string,
     transaction_date?: string,
-    account_id?: number | null
+    account_id?: number | null,
+    is_refund = false
   ): Promise<TransactionClassifiedResponse> {
     const res = await apiFetch('/transactions/classify', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ raw_text, transaction_date, account_id: account_id ?? null }),
+      body: JSON.stringify({
+        raw_text,
+        transaction_date,
+        account_id: account_id ?? null,
+        is_refund,
+      }),
     });
     return handleResponse<TransactionClassifiedResponse>(res);
   },
@@ -273,7 +390,7 @@ export const api = {
     return handleResponse<{ status: string; id: number; new_bank_balance?: number }>(res);
   },
 
-  // Ingestion Fichiers
+  // Ingestion Fichiers & Texte copié
   async previewIngestFile(file: File): Promise<IngestionPreviewResponse> {
     const formData = new FormData();
     formData.append('file', file);
@@ -284,8 +401,17 @@ export const api = {
     return handleResponse<IngestionPreviewResponse>(res);
   },
 
+  async previewIngestText(text: string): Promise<IngestionPreviewResponse> {
+    const res = await apiFetch('/transactions/ingest/preview-text', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text }),
+    });
+    return handleResponse<IngestionPreviewResponse>(res);
+  },
+
   async confirmIngest(
-    source_type: 'csv' | 'pdf' | 'image',
+    source_type: IngestionSourceType,
     items: PreviewTransactionItem[],
     account_id?: number | null
   ): Promise<BulkIngestionResponse> {
@@ -535,13 +661,27 @@ export const api = {
     return handleResponse<BankConfig>(res);
   },
 
-  async updateBankConfig(config: { app_id?: string; private_key?: string; redirect_url?: string }): Promise<BankConfig> {
+  async updateBankConfig(config: {
+    app_id?: string;
+    private_key?: string;
+    redirect_url?: string;
+    include_pending?: boolean;
+  }): Promise<BankConfig> {
     const res = await apiFetch('/bank/config', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(config),
     });
     return handleResponse<BankConfig>(res);
+  },
+
+  async testBankConfig(country = 'FR'): Promise<BankConfigTestResponse> {
+    const res = await apiFetch('/bank/config/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ country }),
+    });
+    return handleResponse<BankConfigTestResponse>(res);
   },
 
   async getBankInstitutions(country: string): Promise<BankInstitution[]> {
@@ -563,15 +703,95 @@ export const api = {
     return handleResponse<{ connection_id: number; auth_url: string; opened_in_browser: boolean }>(res);
   },
 
+  async openBankAuthBrowser(connectionId: number): Promise<{ opened: boolean; auth_url: string }> {
+    const res = await apiFetch(`/bank/connections/${connectionId}/open-browser`, {
+      method: 'POST',
+    });
+    return handleResponse<{ opened: boolean; auth_url: string }>(res);
+  },
 
-  /** Lance la synchronisation en arrière-plan (suivre l'avancement avec getBankSyncProgress) */
-  async askAssistant(question: string): Promise<AssistantAnswer> {
+  async completeBankCallback(
+    callback_url_or_code: string,
+    connection_id?: number | null
+  ): Promise<BankCallbackCompleteResponse> {
+    const res = await apiFetch('/bank/callback/complete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        callback_url_or_code,
+        ...(connection_id != null ? { connection_id } : {}),
+      }),
+    });
+    return handleResponse<BankCallbackCompleteResponse>(res);
+  },
+
+
+  /** Pose une question en langage naturel à l'assistant (avec contexte multi-tour optionnel) */
+  async askAssistant(
+    question: string,
+    context?: AssistantConversationContext | null
+  ): Promise<AssistantAnswer> {
     const res = await apiFetch('/assistant/ask', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ question }),
+      body: JSON.stringify({ question, ...(context ? { context } : {}) }),
     });
     return handleResponse<AssistantAnswer>(res);
+  },
+
+  async getBudgetInsights(): Promise<BudgetInsightsResponse> {
+    const res = await apiFetch('/budget/insights');
+    return handleResponse<BudgetInsightsResponse>(res);
+  },
+
+  async bulkUpdateTransactions(
+    payload: TransactionBulkActionRequest
+  ): Promise<TransactionBulkActionResponse> {
+    const res = await apiFetch('/transactions/bulk', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return handleResponse<TransactionBulkActionResponse>(res);
+  },
+
+  async getEncryptionKeyInfo(): Promise<EncryptionKeyInfo> {
+    const res = await apiFetch('/backup/key-info');
+    return handleResponse<EncryptionKeyInfo>(res);
+  },
+
+  async exportTransactionsCsv(): Promise<Blob> {
+    const res = await apiFetch('/backup/export/csv');
+    if (!res.ok) {
+      throw new Error('Impossible de générer le fichier CSV.');
+    }
+    return res.blob();
+  },
+
+  async exportJsonBackup(): Promise<Record<string, unknown>> {
+    const res = await apiFetch('/backup/export/json');
+    return handleResponse<Record<string, unknown>>(res);
+  },
+
+  async exportEncryptedBackup(password: string): Promise<EncryptedBackupBundle> {
+    const res = await apiFetch('/backup/export/encrypted', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password }),
+    });
+    return handleResponse<EncryptedBackupBundle>(res);
+  },
+
+  async restoreEncryptedBackup(
+    password: string,
+    bundle: Record<string, unknown>
+  ): Promise<BackupRestoreResponse> {
+    const res = await apiFetch('/backup/restore/encrypted', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password, bundle }),
+    });
+    return handleResponse<BackupRestoreResponse>(res);
   },
 
   async getBalanceHistory(): Promise<BalanceHistory> {
@@ -622,5 +842,224 @@ export const api = {
   async testAIProvider(): Promise<AITestResponse> {
     const res = await apiFetch('/ai/test', { method: 'POST' });
     return handleResponse<AITestResponse>(res);
+  },
+
+  // Onboarding & Mode Démo
+  async getOnboardingStatus(): Promise<OnboardingStatus> {
+    const res = await apiFetch('/onboarding/status');
+    return handleResponse<OnboardingStatus>(res);
+  },
+
+  async completeOnboarding(payload: OnboardingCompletePayload): Promise<BudgetSettings> {
+    const res = await apiFetch('/onboarding/complete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return handleResponse<BudgetSettings>(res);
+  },
+
+  async skipOnboarding(): Promise<{ status: string; onboarding_completed: boolean }> {
+    const res = await apiFetch('/onboarding/skip', { method: 'POST' });
+    return handleResponse<{ status: string; onboarding_completed: boolean }>(res);
+  },
+
+  async seedDemoData(): Promise<DemoSeedResponse> {
+    const res = await apiFetch('/onboarding/demo', { method: 'POST' });
+    return handleResponse<DemoSeedResponse>(res);
+  },
+
+  // Plafonds d'enveloppes par catégorie
+  async getCategoryBudgets(): Promise<CategoryBudget[]> {
+    const res = await apiFetch('/category-budgets');
+    return handleResponse<CategoryBudget[]>(res);
+  },
+
+  async upsertCategoryBudget(category: CategoryType, monthly_limit: number): Promise<CategoryBudget> {
+    const res = await apiFetch('/category-budgets', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ category, monthly_limit }),
+    });
+    return handleResponse<CategoryBudget>(res);
+  },
+
+  async deleteCategoryBudget(category: string): Promise<{ status: string; category: string }> {
+    const res = await apiFetch(`/category-budgets/${encodeURIComponent(category)}`, { method: 'DELETE' });
+    return handleResponse<{ status: string; category: string }>(res);
+  },
+
+  // Dépenses partagées & avances de frais
+  async splitTransaction(
+    txId: number,
+    payload: { my_share: number; person_or_note?: string }
+  ): Promise<TransactionSplitResponse> {
+    const res = await apiFetch(`/transactions/${txId}/split`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return handleResponse<TransactionSplitResponse>(res);
+  },
+
+  async settleAdvance(txId: number): Promise<AdvanceSettleResponse> {
+    const res = await apiFetch(`/transactions/${txId}/settle-advance`, { method: 'POST' });
+    return handleResponse<AdvanceSettleResponse>(res);
+  },
+
+  // Bilan de fin de cycle (« Aura Replay / Wrapped »)
+  async getCycleRecap(offset = 0): Promise<CycleRecapResponse> {
+    const res = await apiFetch(`/budget/cycle-recap?offset=${offset}`);
+    return handleResponse<CycleRecapResponse>(res);
+  },
+
+  // Budgets hebdomadaires, menus de la semaine & liste de courses
+  async getWeeklyOverview(weekStart?: string): Promise<WeeklyOverviewResponse> {
+    const qs = weekStart ? `?week_start=${encodeURIComponent(weekStart)}` : '';
+    const res = await apiFetch(`/weekly/overview${qs}`);
+    return handleResponse<WeeklyOverviewResponse>(res);
+  },
+
+  async getWeeklyBudgets(weekStart?: string): Promise<WeeklyBudget[]> {
+    const qs = weekStart ? `?week_start=${encodeURIComponent(weekStart)}` : '';
+    const res = await apiFetch(`/weekly/budgets${qs}`);
+    return handleResponse<WeeklyBudget[]>(res);
+  },
+
+  async createWeeklyBudget(payload: {
+    name: string;
+    category: WeeklyBudgetScope;
+    weekly_limit: number;
+    is_active?: boolean;
+  }): Promise<WeeklyBudget> {
+    const res = await apiFetch('/weekly/budgets', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return handleResponse<WeeklyBudget>(res);
+  },
+
+  async updateWeeklyBudget(
+    id: number,
+    patch: Partial<{ name: string; category: WeeklyBudgetScope; weekly_limit: number; is_active: boolean }>
+  ): Promise<WeeklyBudget> {
+    const res = await apiFetch(`/weekly/budgets/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+    return handleResponse<WeeklyBudget>(res);
+  },
+
+  async deleteWeeklyBudget(id: number): Promise<{ status: string; id: number }> {
+    const res = await apiFetch(`/weekly/budgets/${id}`, { method: 'DELETE' });
+    return handleResponse<{ status: string; id: number }>(res);
+  },
+
+  async upsertWeeklyMeal(payload: {
+    week_start: string;
+    day_of_week: number;
+    slot: MealSlotType;
+    meal_name: string;
+    meal_type: MealOriginType;
+    estimated_cost: number;
+    ingredients?: string | null;
+    is_prepared?: boolean;
+  }): Promise<MealPlanEntry> {
+    const res = await apiFetch('/weekly/meals', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return handleResponse<MealPlanEntry>(res);
+  },
+
+  async deleteWeeklyMeal(id: number): Promise<{ status: string; id: number }> {
+    const res = await apiFetch(`/weekly/meals/${id}`, { method: 'DELETE' });
+    return handleResponse<{ status: string; id: number }>(res);
+  },
+
+  async copyPreviousWeekMeals(
+    weekStart: string,
+    overwrite = false
+  ): Promise<{ copied_count: number; week_start: string }> {
+    const res = await apiFetch('/weekly/meals/copy-previous', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ week_start: weekStart, overwrite }),
+    });
+    return handleResponse<{ copied_count: number; week_start: string }>(res);
+  },
+
+  async seedExcelWeeklyTemplate(
+    weekStart: string
+  ): Promise<{ seeded_meals: number; seeded_budget: boolean; week_start: string }> {
+    const res = await apiFetch('/weekly/meals/seed-excel-template', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ week_start: weekStart }),
+    });
+    return handleResponse<{ seeded_meals: number; seeded_budget: boolean; week_start: string }>(res);
+  },
+
+  async createWeeklyShoppingItem(payload: {
+    week_start: string;
+    name: string;
+    quantity?: string | null;
+    estimated_price?: number;
+    is_checked?: boolean;
+    source_meal?: string | null;
+  }): Promise<WeeklyShoppingItem> {
+    const res = await apiFetch('/weekly/shopping', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return handleResponse<WeeklyShoppingItem>(res);
+  },
+
+  async updateWeeklyShoppingItem(
+    id: number,
+    patch: Partial<{ name: string; quantity: string | null; estimated_price: number; is_checked: boolean }>
+  ): Promise<WeeklyShoppingItem> {
+    const res = await apiFetch(`/weekly/shopping/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+    return handleResponse<WeeklyShoppingItem>(res);
+  },
+
+  async deleteWeeklyShoppingItem(id: number): Promise<{ status: string; id: number }> {
+    const res = await apiFetch(`/weekly/shopping/${id}`, { method: 'DELETE' });
+    return handleResponse<{ status: string; id: number }>(res);
+  },
+
+  async generateShoppingFromMeals(
+    weekStart: string
+  ): Promise<{ added_count: number; items: WeeklyShoppingItem[] }> {
+    const res = await apiFetch('/weekly/shopping/from-meals', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ week_start: weekStart }),
+    });
+    return handleResponse<{ added_count: number; items: WeeklyShoppingItem[] }>(res);
+  },
+
+  async checkoutWeeklyShopping(payload: {
+    week_start: string;
+    merchant?: string;
+    amount?: number;
+    only_checked?: boolean;
+    account_id?: number | null;
+    tx_date?: string;
+  }): Promise<WeeklyShoppingCheckoutResponse> {
+    const res = await apiFetch('/weekly/shopping/checkout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return handleResponse<WeeklyShoppingCheckoutResponse>(res);
   },
 };

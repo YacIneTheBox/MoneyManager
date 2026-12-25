@@ -69,9 +69,9 @@ export const BudgetScopeMenu: React.FC<Props> = ({ tx, onSelect }) => {
           ref={menuRef}
           role="menu"
           style={{ position: 'fixed', top: pos?.top ?? -9999, right: pos?.right ?? 0 }}
-          className="z-[55] w-72 bg-obsidian-900 border border-obsidian-750 rounded-xl shadow-2xl p-1.5 text-left animate-toast-in"
+          className="origin-top-right z-[55] w-72 bg-obsidian-900 border border-obsidian-750 rounded-xl shadow-2xl p-1.5 text-left animate-toast-in"
         >
-          <p className="px-2.5 pt-1.5 pb-2 text-[10px] font-mono uppercase tracking-wider text-slate-500">
+          <p className="px-2.5 pt-1.5 pb-1.5 text-xs font-semibold text-slate-400">
             Portée budgétaire
           </p>
           {BUDGET_SCOPE_OPTIONS.map((opt) => (

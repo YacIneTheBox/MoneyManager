@@ -8,6 +8,7 @@ from sqlalchemy.pool import StaticPool
 from app import models
 from app.database import get_db
 from app.main import app, calendar_service
+from app.services.auth_service import vault_rate_limiter, vault_sessions
 from app.services.calendar_service import DEFAULT_ICS_PATH
 from app.services.ingestion_service import IngestionService
 from app.services.llm_client import LLMService
@@ -54,11 +55,15 @@ def client(db_session, tmp_path):
         yield db_session
 
     app.dependency_overrides[get_db] = override_get_db
+    vault_rate_limiter.reset()
+    vault_sessions.revoke_all()
     try:
         with TestClient(app) as test_client:
             yield test_client
     finally:
         app.dependency_overrides.clear()
+        vault_rate_limiter.reset()
+        vault_sessions.revoke_all()
         calendar_service.ics_file_path = original_ics_path
 
 

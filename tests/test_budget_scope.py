@@ -131,3 +131,121 @@ def test_excluded_spending_ignored_by_burn_rate(client, db_session, setup):
     _set_scope(client, setup, "excluded")
     stats = BudgetEngine.get_daily_burn_rate_stats(db_session, date(2026, 11, 15), payday_day=1)
     assert stats["raw_mean_daily_spend"] == 0.0
+
+
+def test_excluded_transaction_only_reduces_total_balance_not_remaining_pool(client, setup, monkeypatch):
+    import app.main as main_module
+
+    class _NovDate(date):
+        @classmethod
+        def today(cls):
+            return date(2026, 11, 10)
+
+    monkeypatch.setattr(main_module, "date", _NovDate)
+
+    req_payload = {
+        "monthly_income": 2000,
+        "savings_target_percent": 10,
+        "fixed_bills": 0,
+        "days_in_month": 30,
+        "current_day": 10,
+        "payday_day": 1,
+        "rollover_mode": "smooth",
+        "round_up_savings_enabled": False,
+    }
+
+    # Avant exclusion : initial_monthly_pool = 1800 € - 120 € dépensés = 1680 € ; solde bancaire = 880 €
+    calc_before = client.post("/budget/calculate", json=req_payload).json()
+    sync_before = client.post("/budget/sync-calendar", json=req_payload).json()["recalculated_budget"]
+    assert calc_before["database_spent_total"] == 120.0
+    assert calc_before["excluded_cycle_spent"] == 0.0
+    assert calc_before["initial_monthly_pool"] == 1800.0
+    assert calc_before["remaining_liquid_pool"] == 1680.0
+    assert sync_before["remaining_liquid_pool"] == 1680.0
+    assert _balance(client) == 880.0
+
+    # Passage en « Hors budget » : retiré uniquement du solde total en banque (880 € inchangé),
+    # PAS du reste à vivre mensuel (1800 € disponible)
+    assert _set_scope(client, setup, "excluded").status_code == 200
+    calc_excl = client.post("/budget/calculate", json=req_payload).json()
+    sync_excl = client.post("/budget/sync-calendar", json=req_payload).json()["recalculated_budget"]
+    assert calc_excl["database_spent_total"] == 0.0
+    assert calc_excl["excluded_cycle_spent"] == 120.0
+    assert calc_excl["remaining_liquid_pool"] == 1800.0
+    assert sync_excl["excluded_cycle_spent"] == 120.0
+    assert sync_excl["remaining_liquid_pool"] == 1800.0
+    assert _balance(client) == 880.0
+
+    # En la rattachant au cycle précédent (octobre), elle quitte aussi la mention hors-budget de novembre
+    assert _set_scope(client, setup, "previous_cycle").status_code == 200
+    calc_prev = client.post("/budget/calculate", json=req_payload).json()
+    assert calc_prev["excluded_cycle_spent"] == 0.0
+    assert calc_prev["remaining_liquid_pool"] == 1800.0
+
+
+def test_salary_credit_does_not_erase_cycle_spending(client, db_session, monkeypatch):
+    from app import models
+
+    client.put(
+        "/settings",
+        json={
+            "monthly_income": 2000,
+            "savings_target_percent": 10,
+            "fixed_bills": 0,
+            "payday_day": 1,
+            "current_bank_balance": 1000,
+        },
+    )
+    # Crédit bancaire entrant (type synchro Enable Banking : amount < 0) + 2 dépenses
+    db_session.add(
+        models.Transaction(
+            date=date(2026, 11, 3),
+            raw_text="VIREMENT SALAIRE",
+            clean_merchant="Salaire",
+            amount=-200.0,
+            category="Subscriptions",
+            is_recurring=False,
+        )
+    )
+    db_session.commit()
+
+    res = client.post(
+        "/transactions/ingest/confirm",
+        json={
+            "items": [
+                {
+                    "date": "2026-11-04",
+                    "raw_text": "BOULANGERIE",
+                    "clean_merchant": "Boulangerie",
+                    "amount": 4.50,
+                    "category": "Dining",
+                    "is_recurring": False,
+                },
+                {
+                    "date": "2026-11-05",
+                    "raw_text": "SUPERMARCHE",
+                    "clean_merchant": "Supermarché",
+                    "amount": 3.49,
+                    "category": "Groceries",
+                    "is_recurring": False,
+                },
+            ]
+        },
+    )
+    assert res.status_code == 200, res.text
+    # Le salaire entrant (-200 €) ne doit pas annuler les dépenses du cycle (4.50 + 3.49 = 7.99 €)
+    assert BudgetEngine.get_cycle_spent_liquid(db_session, NOV_START, NOV_END) == 7.99
+
+    # En revanche, un vrai remboursement d'achat (-2.99 €) réduit bien la dépense nette à 5.00 €
+    db_session.add(
+        models.Transaction(
+            date=date(2026, 11, 6),
+            raw_text="REMBOURSEMENT MUTUELLE",
+            clean_merchant="Mutuelle",
+            amount=-2.99,
+            category="Health",
+            is_recurring=False,
+        )
+    )
+    db_session.commit()
+    assert BudgetEngine.get_cycle_spent_liquid(db_session, NOV_START, NOV_END) == 5.0

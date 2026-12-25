@@ -166,6 +166,10 @@ FORBIDDEN_MERCHANT_EXACT = {
     "nouveau solde",
     "ancien solde",
     "solde au",
+    "aujourd hui",
+    "aujourdhui",
+    "hier",
+    "avant hier",
 }
 
 CREDIT_INFLOW_KEYWORDS = (
@@ -667,6 +671,15 @@ class IngestionService:
             # 1. Filtrer immédiatement toute ligne de synthèse ("Débit sur le mois", "Total", "Solde", etc.)
             # et réinitialiser pending_merchant pour ne jamais associer un total au commerçant précédent !
             if is_bank_summary_or_metadata_line(line):
+                pending_merchant = None
+                continue
+
+            # Ignorer les lignes explicitement créditrices (+200,00 €) sans montant débité sur la même ligne
+            has_explicit_credit = bool(
+                re.search(r"(?:^|\s)\+\s*\d+(?:[.,]\d{1,2})?\s*(?:€|eur)?\b", line, re.IGNORECASE)
+            )
+            has_explicit_debit = bool(re.search(r"(?:^|\s)-\s*\d", line))
+            if has_explicit_credit and not has_explicit_debit:
                 pending_merchant = None
                 continue
 

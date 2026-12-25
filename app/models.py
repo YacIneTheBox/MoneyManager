@@ -1,5 +1,5 @@
 from datetime import date, datetime
-from sqlalchemy import Boolean, Column, Date, DateTime, Float, ForeignKey, Integer, String
+from sqlalchemy import Boolean, Column, Date, DateTime, Float, ForeignKey, Integer, String, UniqueConstraint
 from app.database import Base
 
 # Types de comptes ; les comptes "courants" alimentent le moteur budgétaire par défaut
@@ -137,6 +137,61 @@ class SavingsGoal(Base):
     current_saved = Column(Float, default=0.0, nullable=False)
 
 
+class CategoryBudget(Base):
+    """Plafond d'enveloppe mensuel par catégorie de dépense."""
+
+    __tablename__ = "category_budgets"
+
+    id = Column(Integer, primary_key=True, index=True)
+    category = Column(String, unique=True, index=True, nullable=False)
+    monthly_limit = Column(Float, nullable=False)
+
+
+class WeeklyBudget(Base):
+    """Plafond hebdomadaire (semaine ISO lundi-dimanche) pour ALL, FOOD ou une catégorie."""
+
+    __tablename__ = "weekly_budgets"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String, nullable=False)
+    category = Column(String, default="FOOD", nullable=False, index=True)
+    weekly_limit = Column(Float, nullable=False)
+    is_active = Column(Boolean, default=True, nullable=False, server_default="1")
+
+
+class MealPlanEntry(Base):
+    """Repas planifié sur un créneau (semaine ISO, jour 0=Lundi..6=Dimanche, matin/midi/soir)."""
+
+    __tablename__ = "meal_plan_entries"
+    __table_args__ = (
+        UniqueConstraint("week_start", "day_of_week", "slot", name="uq_meal_plan_week_day_slot"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    week_start = Column(Date, nullable=False, index=True)
+    day_of_week = Column(Integer, nullable=False)
+    slot = Column(String, nullable=False)
+    meal_name = Column(String, nullable=False)
+    meal_type = Column(String, default="home", nullable=False, server_default="home")
+    estimated_cost = Column(Float, default=0.0, nullable=False, server_default="0")
+    ingredients = Column(String, nullable=True, default=None)
+    is_prepared = Column(Boolean, default=False, nullable=False, server_default="0")
+
+
+class WeeklyShoppingItem(Base):
+    """Article de la liste de courses hebdomadaire."""
+
+    __tablename__ = "weekly_shopping_items"
+
+    id = Column(Integer, primary_key=True, index=True)
+    week_start = Column(Date, nullable=False, index=True)
+    name = Column(String, nullable=False)
+    quantity = Column(String, nullable=True, default=None)
+    estimated_price = Column(Float, default=0.0, nullable=False, server_default="0")
+    is_checked = Column(Boolean, default=False, nullable=False, server_default="0")
+    source_meal = Column(String, nullable=True, default=None)
+
+
 class BudgetSettings(Base):
     __tablename__ = "budget_settings"
 
@@ -164,6 +219,9 @@ class BudgetSettings(Base):
     bank_app_id = Column(String, nullable=True, default=None)
     bank_private_key = Column(String, nullable=True, default=None)
     bank_redirect_url = Column(String, nullable=True, default=None)
+    bank_include_pending = Column(Boolean, default=False, nullable=False, server_default="0")
+    onboarding_completed = Column(Boolean, default=False, nullable=False, server_default="0")
+    auto_lock_minutes = Column(Integer, default=0, nullable=False, server_default="0")
 
 
 
@@ -199,8 +257,11 @@ def _invalidate_stale_balance_snapshots(session, flush_context, instances):
     if not affected:
         return
     since = min(affected)
-    if since >= date.today():
+    import sys as _sys
+    _main_mod = _sys.modules.get("app.main")
+    current_today = _main_mod.date.today() if _main_mod and hasattr(_main_mod, "date") else date.today()
+    if since >= current_today:
         return
     session.query(BalanceSnapshot).filter(
-        BalanceSnapshot.date >= since, BalanceSnapshot.date < date.today()
-    ).delete(synchronize_session=False)
+        BalanceSnapshot.date >= since, BalanceSnapshot.date < current_today
+    ).delete(synchronize_session="fetch")

@@ -1,6 +1,6 @@
 import base64
 import calendar
-from datetime import date
+from datetime import date, timedelta
 import io
 import json
 import os
@@ -90,6 +90,7 @@ DATE_FRENCH_TEXT_RE = re.compile(
     r"(?:\s+(\d{4}))?\b",
     re.IGNORECASE,
 )
+DATE_RELATIVE_FR_RE = re.compile(r"\b(avant[-\s]hier|aujourd['’]hui|hier)\b", re.IGNORECASE)
 
 AMOUNT_RE = re.compile(
     r"(?:[-+]?\s*\d+(?:[.,]\d{1,2})\s*(?:EUR|€|euro|euros|\$)?)|(?:[-+]?\s*\d+\s*(?:EUR|€|euro|euros|\$))",
@@ -196,6 +197,16 @@ def extract_date_from_text(raw_text: str, ref_date: Optional[date] = None) -> Op
             if 1 <= day_val <= max_day:
                 return date(year_val, month_val, day_val)
 
+    # Dates relatives françaises (espaces bancaires web type Nickel : "Aujourd'hui", "Hier", "Avant-hier")
+    rel_match = DATE_RELATIVE_FR_RE.search(raw_text)
+    if rel_match:
+        token = rel_match.group(1).lower().replace("-", " ").replace("’", "'")
+        if "avant" in token:
+            return ref - timedelta(days=2)
+        if token == "hier":
+            return ref - timedelta(days=1)
+        return ref
+
     for match in DATE_SLASH_RE.finditer(raw_text):
         span_start, span_end = match.span()
         sep = raw_text[span_start:span_end]
@@ -257,6 +268,7 @@ def clean_merchant_heuristically(raw_text: str) -> str:
     """
     text = DATE_ISO_RE.sub(" ", raw_text)
     text = DATE_FRENCH_TEXT_RE.sub(" ", text)
+    text = DATE_RELATIVE_FR_RE.sub(" ", text)
     text = re.sub(r"\b0?\d{1,2}/\d{1,2}(?:/\d{2,4})?\b", " ", text)
     text = re.sub(r"\b\d{1,2}h\d{2}\b", " ", text, flags=re.IGNORECASE)
     text = re.sub(r"\b\d{5}\b", " ", text)
